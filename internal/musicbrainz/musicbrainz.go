@@ -9,65 +9,6 @@ import (
 	"net/url"
 )
 
-type MBReleaseGroupSearchResponse struct {
-	Count    int `json:"count"`
-	Offset   int `json:"offset"`
-	Releases []struct {
-		Id          string `json:"id"`
-		Title       string `json:"title"`
-		ReleaseDate string `json:"first-release-date"`
-		PrimaryType string `json:"primary-type"`
-
-		Artists []struct {
-			Name   string `json:"name"`
-			Artist struct {
-				Id string `json:"id"`
-			} `json:"artist"`
-			Disambiguation string `json:"disambiguation"`
-
-			Aliases []struct {
-				Name string `json:"name"`
-			}
-		} `json:"artist-credit"`
-
-		Label []struct {
-			CatalogNumber string `json:"catalog-number"`
-			Label         struct {
-				Id   string `json:"id"`
-				Name string `json:"name"`
-			} `json:"label"`
-		} `json:"label-info"`
-
-		ArtistCreditId string `json:"artist-credit-id"`
-		Releases       []struct {
-			Id     string `json:"id"`
-			Name   string `json:"name"`
-			Status string `json:"status"`
-		} `json:"releases"`
-	} `json:"release-groups"`
-}
-
-type MBArtistSearchResponse struct {
-	Count   int `json:"count"`
-	Offset  int `json:"offset"`
-	Artists []struct {
-		Id       string `json:"id"`
-		Name     string `json:"name"`
-		Type     string `json:"type"`
-		Country  string `json:"country"`
-		LifeSpan struct {
-			Begin string `json:"begin"`
-			End   string `json:"end"`
-			Ended bool `json:"ended"`
-		} `json:"life-span"`
-
-		Disambiguation string `json:"disambiguation"`
-		Aliases        []struct {
-			Name string `json:"name"`
-		}
-	} `json:"artists"`
-}
-
 // func (res AlbumSearchResponse) String() (string) {
 // 	output := ""
 // 	output += fmt.Sprintf("Count: %d, Offset: %d\n", res.Count, res.Offset)
@@ -78,9 +19,16 @@ type MBArtistSearchResponse struct {
 // 	return output;
 // }
 
-func MBSearchForRelease(query string) {
+func urlBuilder(endpoint string, query string) string {
 	escapedQuery := url.QueryEscape(query)
-	resp, err := http.Get("https://musicbrainz.org/ws/2/release-group/?query=" + escapedQuery + "&fmt=json")
+	const baseUrl = "https://musicbrainz.org/ws/2"
+
+	return fmt.Sprintf("%s/%s/?query=%s&fmt=json", baseUrl, endpoint, escapedQuery)
+}
+
+func MBSearchForRelease(query string) []MBRelease {
+	endpoint := "release-group"
+	resp, err := http.Get(urlBuilder(endpoint, query))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -91,14 +39,17 @@ func MBSearchForRelease(query string) {
 	}
 
 	var structRes MBReleaseGroupSearchResponse
-	json.Unmarshal(bodyBytes, &structRes)
+	err = json.Unmarshal(bodyBytes, &structRes)
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	fmt.Println(structRes.Releases[0])
+	return structRes.Releases
 }
 
-func MBSearchForArtist(query string) {
-	escapedQuery := url.QueryEscape(query)
-	resp, err := http.Get("https://musicbrainz.org/ws/2/artist/?query=" + escapedQuery + "&fmt=json")
+func MBSearchForArtist(query string) []MBArtist {
+	endpoint := "artist"
+	resp, err := http.Get(urlBuilder(endpoint, query))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -109,7 +60,10 @@ func MBSearchForArtist(query string) {
 	}
 
 	var structRes MBArtistSearchResponse
-	json.Unmarshal(bodyBytes, &structRes)
+	err = json.Unmarshal(bodyBytes, &structRes)
+	if err != nil {
+		log.Fatal(err)
+	}
 
-	fmt.Println(structRes.Artists[0])
+	return structRes.Artists
 }
