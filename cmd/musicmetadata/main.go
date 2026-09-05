@@ -1,5 +1,7 @@
 package main
 
+import "musicmetadata/internal/musicbrainz"
+
 // "fmt"
 // "flag"
 
@@ -18,5 +20,5 @@ func main() {
 	// fmt.Println(*album)
 	// fmt.Println(*year)
 	// MBSearchForRelease("fuck me eyes")
-	MBSearchForArtist("The Beatles")
+	musicbrainz.MBSearchForArtist("The Beatles")
 }
