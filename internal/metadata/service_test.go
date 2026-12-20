@@ -20,17 +20,19 @@ const (
 
 type fakeCatalog struct {
 	Catalog
-	artists      musicbrainz.Page[musicbrainz.Artist]
-	groups       musicbrainz.Page[musicbrainz.ReleaseGroup]
-	recordings   []musicbrainz.Recording
-	group        musicbrainz.ReleaseGroup
-	official     []musicbrainz.Release
-	err          error
-	block        chan struct{}
-	groupLookups atomic.Int32
-	browsed      bool
-	types        []string
-	offset       int
+	artists          musicbrainz.Page[musicbrainz.Artist]
+	groups           musicbrainz.Page[musicbrainz.ReleaseGroup]
+	recordings       []musicbrainz.Recording
+	group            musicbrainz.ReleaseGroup
+	official         []musicbrainz.Release
+	groupsByArtistID []musicbrainz.ReleaseGroup
+	artistLookups    int
+	err              error
+	block            chan struct{}
+	groupLookups     atomic.Int32
+	browsed          bool
+	types            []string
+	offset           int
 }
 
 func (f *fakeCatalog) SearchArtists(_ context.Context, _ string, _, offset int) (musicbrainz.Page[musicbrainz.Artist], error) {
@@ -42,15 +44,23 @@ func (f *fakeCatalog) SearchReleaseGroups(context.Context, string, int, int) (mu
 	return f.groups, f.err
 }
 
-func (f *fakeCatalog) FindReleaseGroups(context.Context, string, []string) ([]musicbrainz.ReleaseGroup, error) {
+func (f *fakeCatalog) FindReleaseGroups(_ context.Context, _ string, filter musicbrainz.ArtistFilter) ([]musicbrainz.ReleaseGroup, error) {
+	if len(filter.IDs) > 0 {
+		return f.groupsByArtistID, f.err
+	}
 	return f.groups.Items, f.err
+}
+
+func (f *fakeCatalog) FindArtists(context.Context, string) ([]musicbrainz.Artist, error) {
+	f.artistLookups++
+	return f.artists.Items, f.err
 }
 
 func (f *fakeCatalog) FindReleaseGroupsByID(context.Context, []string) ([]musicbrainz.ReleaseGroup, error) {
 	return f.groups.Items, f.err
 }
 
-func (f *fakeCatalog) FindRecordings(context.Context, string, []string) ([]musicbrainz.Recording, error) {
+func (f *fakeCatalog) FindRecordings(context.Context, string, musicbrainz.ArtistFilter) ([]musicbrainz.Recording, error) {
 	return f.recordings, f.err
 }
 

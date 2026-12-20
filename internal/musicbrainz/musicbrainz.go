@@ -48,8 +48,17 @@ func (c *Client) SearchReleaseGroups(ctx context.Context, text string, limit, of
 	return c.searchReleaseGroups(ctx, Escape(text), limit, offset)
 }
 
-func (c *Client) FindReleaseGroups(ctx context.Context, title string, artists []string) ([]ReleaseGroup, error) {
-	query := "releasegroup:(" + Escape(title) + ") AND " + artistClause(artists, "artist", "creditname")
+func (c *Client) FindArtists(ctx context.Context, name string) ([]Artist, error) {
+	phrase := `"` + Escape(name) + `"~2`
+	var out struct {
+		Artists []Artist `json:"artists"`
+	}
+	err := c.search(ctx, "artist", "artist:"+phrase+" OR alias:"+phrase+" OR sortname:"+phrase, MaxPageSize, 0, &out)
+	return out.Artists, err
+}
+
+func (c *Client) FindReleaseGroups(ctx context.Context, title string, artists ArtistFilter) ([]ReleaseGroup, error) {
+	query := "releasegroup:(" + Escape(title) + ") AND " + artists.clause()
 	page, err := c.searchReleaseGroups(ctx, query, MaxPageSize, 0)
 	return page.Items, err
 }
@@ -59,11 +68,11 @@ func (c *Client) FindReleaseGroupsByID(ctx context.Context, ids []string) ([]Rel
 	return page.Items, err
 }
 
-func (c *Client) FindRecordings(ctx context.Context, title string, artists []string) ([]Recording, error) {
+func (c *Client) FindRecordings(ctx context.Context, title string, artists ArtistFilter) ([]Recording, error) {
 	var out struct {
 		Recordings []Recording `json:"recordings"`
 	}
-	query := "recording:(" + Escape(title) + ") AND " + artistClause(artists, "artist", "creditname") +
+	query := "recording:(" + Escape(title) + ") AND " + artists.clause() +
 		" AND status:official AND NOT secondarytype:live"
 	err := c.search(ctx, "recording", query, MaxPageSize, 0, &out)
 	return out.Recordings, err
@@ -142,12 +151,19 @@ func (c *Client) get(ctx context.Context, path string, params url.Values, out an
 	return c.http.Get(ctx, c.baseURL+"/"+path+"?"+params.Encode(), out)
 }
 
-func artistClause(artists []string, fields ...string) string {
+type ArtistFilter struct {
+	Names []string
+	IDs   []string
+}
+
+func (f ArtistFilter) clause() string {
+	if len(f.IDs) > 0 {
+		return "arid:(" + strings.Join(f.IDs, " OR ") + ")"
+	}
 	var parts []string
-	for _, artist := range artists {
-		for _, field := range fields {
-			parts = append(parts, field+":("+Escape(artist)+")")
-		}
+	for _, name := range f.Names {
+		terms := ":(" + Escape(name) + ")"
+		parts = append(parts, "artist"+terms, "creditname"+terms)
 	}
 	return "(" + strings.Join(parts, " OR ") + ")"
 }

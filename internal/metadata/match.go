@@ -22,11 +22,19 @@ const (
 	decoratedTitleScore = 0.95
 	differentNumberCap  = 0.5
 	singleForAlbumScore = 0.7
+	extendedNameScore   = 0.85
+	sameArtistThreshold = 0.9
+	minExtendedLength   = 3
+	closeDateRange      = 90 * 24 * time.Hour
+	variousArtists      = "Various Artists"
 )
 
 var (
 	bracketed  = regexp.MustCompile(`(?i)\s*[(\[][^)\]]*\b(feat|ft|featuring|with|deluxe|remaster|remastered|expanded|anniversary|edition|explicit|bonus|ep)\b[^)\]]*[)\]]`)
 	trailing   = regexp.MustCompile(`(?i)\s+(ep|(feat\.?|ft\.?|featuring)\s.*)$`)
+	anyBracket = regexp.MustCompile(`\s*[(\[][^)\]]*[)\]]`)
+	various    = regexp.MustCompile(`(?i)^(v\s*[/.]\s*a\.?|va|various(\s+artists?)?)$`)
+	variants   = []string{"Live", "Remix", "DJ-mix", "Demo"}
 	connectors = map[string]bool{"and": true, "feat": true, "ft": true, "featuring": true, "with": true, "x": true}
 )
 
@@ -34,32 +42,67 @@ type candidate struct {
 	group       musicbrainz.ReleaseGroup
 	recordingID string
 	confidence  float64
+	extended    bool
+}
+
+type wantedArtist struct {
+	name string
+	ids  []string
+}
+
+type wantedRelease struct {
+	title     string
+	artists   []wantedArtist
+	reference *date.Date
 }
 
 func (s *Service) MatchRelease(ctx context.Context, req *pb.MatchReleaseRequest) (*pb.MatchReleaseResponse, error) {
-	title := strings.TrimSpace(req.GetTitle())
-	var artists []string
-	for _, a := range req.GetArtists() {
-		if a = strings.TrimSpace(a); a != "" {
-			artists = append(artists, a)
+	wanted := wantedRelease{title: strings.TrimSpace(req.GetTitle()), reference: req.GetReferenceDate()}
+	for _, name := range req.GetArtists() {
+		if name = strings.TrimSpace(name); name != "" {
+			if various.MatchString(name) {
+				name = variousArtists
+			}
+			wanted.artists = append(wanted.artists, wantedArtist{name: name})
 		}
 	}
-	if title == "" || len(artists) == 0 {
+	if wanted.title == "" || len(wanted.artists) == 0 {
 		return nil, invalid("title and at least one artist are required")
 	}
 
-	var candidates []candidate
-	var err error
+	var find func(context.Context, wantedRelease) ([]candidate, error)
 	switch req.GetKind() {
 	case pb.ReleaseKind_RELEASE_KIND_ALBUM:
-		candidates, err = s.albumCandidates(ctx, title, artists, req.GetReferenceDate())
+		find = s.albumCandidates
 	case pb.ReleaseKind_RELEASE_KIND_TRACK:
-		candidates, err = s.trackCandidates(ctx, title, artists)
+		find = s.trackCandidates
 	default:
 		return nil, invalid("kind must be album or track")
 	}
+
+	candidates, err := find(ctx, wanted)
 	if err != nil {
 		return nil, err
+	}
+	if !matched(candidates) {
+		resolved, err := s.resolveArtists(ctx, wanted)
+		if err != nil {
+			return nil, err
+		}
+		if len(resolved.artistIDs()) > 0 {
+			byID, err := find(ctx, resolved)
+			if err != nil {
+				return nil, err
+			}
+			if len(byID) > 0 && (len(candidates) == 0 || byID[0].confidence > candidates[0].confidence) {
+				candidates = byID
+			}
+		}
+	}
+	if req.GetKind() == pb.ReleaseKind_RELEASE_KIND_TRACK {
+		if err := s.fillReleaseGroups(ctx, candidates); err != nil {
+			return nil, err
+		}
 	}
 
 	resp := &pb.MatchReleaseResponse{}
@@ -70,50 +113,107 @@ func (s *Service) MatchRelease(ctx context.Context, req *pb.MatchReleaseRequest)
 			RecordingId: c.recordingID,
 		})
 	}
-	if len(candidates) > 0 && candidates[0].confidence >= matchThreshold {
+	if matched(candidates) {
 		resp.Match = resp.Candidates[0]
 	}
 	return resp, nil
 }
 
-func (s *Service) albumCandidates(ctx context.Context, title string, artists []string, reference *date.Date) ([]candidate, error) {
-	groups, err := s.catalog.FindReleaseGroups(ctx, baseTitle(title), artists)
+func matched(candidates []candidate) bool {
+	if len(candidates) == 0 || candidates[0].confidence < matchThreshold {
+		return false
+	}
+	ambiguous := len(candidates) > 1 && candidates[0].extended && candidates[1].extended &&
+		candidates[0].confidence == candidates[1].confidence
+	return !ambiguous
+}
+
+func (s *Service) resolveArtists(ctx context.Context, wanted wantedRelease) (wantedRelease, error) {
+	resolved := wanted
+	resolved.artists = slices.Clone(wanted.artists)
+	for i, artist := range resolved.artists {
+		if artist.name == variousArtists {
+			continue
+		}
+		found, err := s.catalog.FindArtists(ctx, withoutBrackets(artist.name))
+		if err != nil {
+			return wanted, err
+		}
+		for _, f := range found {
+			if artist.similarity(musicbrainz.ArtistCredit{Artist: f}, false) >= sameArtistThreshold {
+				resolved.artists[i].ids = append(resolved.artists[i].ids, f.ID)
+			}
+		}
+	}
+	return resolved, nil
+}
+
+func (w wantedRelease) artistIDs() []string {
+	var ids []string
+	for _, a := range w.artists {
+		ids = append(ids, a.ids...)
+	}
+	return ids
+}
+
+func (w wantedRelease) filter() musicbrainz.ArtistFilter {
+	filter := musicbrainz.ArtistFilter{IDs: w.artistIDs()}
+	for _, a := range w.artists {
+		filter.Names = append(filter.Names, a.name)
+	}
+	return filter
+}
+
+func (w wantedRelease) releasedNear(value string) bool {
+	return partialDate(value).GetMonth() != 0 && distance(value, w.reference) <= closeDateRange
+}
+
+func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]candidate, error) {
+	groups, err := s.catalog.FindReleaseGroups(ctx, baseTitle(wanted.title), wanted.filter())
 	if err != nil {
 		return nil, err
 	}
 	var out []candidate
 	for _, rg := range groups {
-		confidence := titleSimilarity(title, rg.Title) * artistSimilarity(artists, rg.ArtistCredit)
+		near := wanted.releasedNear(rg.FirstReleaseDate)
+		title := titleSimilarity(wanted.title, rg.Title)
+		extended := title < extendedNameScore && near && !isVariant(rg) && extends(wanted.title, rg.Title)
+		if extended {
+			title = extendedNameScore
+		}
+		confidence := title * artistSimilarity(wanted.artists, rg.ArtistCredit, near)
 		if rg.PrimaryType == "Single" {
 			confidence *= singleForAlbumScore
 		}
-		out = append(out, candidate{group: rg, confidence: confidence})
+		out = append(out, candidate{group: rg, confidence: confidence, extended: extended})
 	}
 	slices.SortStableFunc(out, func(a, b candidate) int {
 		return cmp.Or(
 			cmp.Compare(b.confidence, a.confidence),
 			cmp.Compare(len(a.group.SecondaryTypes), len(b.group.SecondaryTypes)),
-			cmp.Compare(distance(a.group.FirstReleaseDate, reference), distance(b.group.FirstReleaseDate, reference)),
+			cmp.Compare(distance(a.group.FirstReleaseDate, wanted.reference), distance(b.group.FirstReleaseDate, wanted.reference)),
+			cmp.Compare(a.group.ID, b.group.ID),
 		)
 	})
 	return out[:min(len(out), maxCandidates)], nil
 }
 
-func (s *Service) trackCandidates(ctx context.Context, title string, artists []string) ([]candidate, error) {
-	recordings, err := s.catalog.FindRecordings(ctx, baseTitle(title), artists)
+func (s *Service) trackCandidates(ctx context.Context, wanted wantedRelease) ([]candidate, error) {
+	recordings, err := s.catalog.FindRecordings(ctx, baseTitle(wanted.title), wanted.filter())
 	if err != nil {
 		return nil, err
 	}
 	var all []candidate
 	for _, recording := range recordings {
-		confidence := titleSimilarity(title, recording.Title) * artistSimilarity(artists, recording.ArtistCredit)
+		title := titleSimilarity(wanted.title, recording.Title)
 		for _, release := range recording.Releases {
 			if release.Status != "Official" || release.ReleaseGroup.ID == "" {
 				continue
 			}
 			group := release.ReleaseGroup
 			group.FirstReleaseDate = release.Date
-			all = append(all, candidate{group: group, recordingID: recording.ID, confidence: confidence})
+			artist := artistSimilarity(wanted.artists, recording.ArtistCredit, wanted.releasedNear(release.Date))
+			all = append(all, candidate{group: group, recordingID: recording.ID, confidence: title * artist})
 		}
 	}
 	slices.SortStableFunc(all, func(a, b candidate) int {
@@ -121,33 +221,50 @@ func (s *Service) trackCandidates(ctx context.Context, title string, artists []s
 			cmp.Compare(b.confidence, a.confidence),
 			cmp.Compare(len(a.group.SecondaryTypes), len(b.group.SecondaryTypes)),
 			cmp.Compare(sortableDate(a.group.FirstReleaseDate), sortableDate(b.group.FirstReleaseDate)),
+			cmp.Compare(titleSimilarity(wanted.title, b.group.Title), titleSimilarity(wanted.title, a.group.Title)),
+			cmp.Compare(a.group.ID, b.group.ID),
 		)
 	})
 
 	var best []candidate
-	var ids []string
 	for _, c := range all {
-		if len(best) < maxCandidates && !slices.Contains(ids, c.group.ID) {
+		repeated := slices.ContainsFunc(best, func(b candidate) bool { return b.group.ID == c.group.ID })
+		if len(best) < maxCandidates && !repeated {
 			best = append(best, c)
-			ids = append(ids, c.group.ID)
-		}
-	}
-	if len(best) == 0 {
-		return nil, nil
-	}
-
-	groups, err := s.catalog.FindReleaseGroupsByID(ctx, ids)
-	if err != nil {
-		return nil, err
-	}
-	for i := range best {
-		for _, rg := range groups {
-			if rg.ID == best[i].group.ID {
-				best[i].group = rg
-			}
 		}
 	}
 	return best, nil
+}
+
+func (s *Service) fillReleaseGroups(ctx context.Context, candidates []candidate) error {
+	if len(candidates) == 0 {
+		return nil
+	}
+	var ids []string
+	for _, c := range candidates {
+		ids = append(ids, c.group.ID)
+	}
+	groups, err := s.catalog.FindReleaseGroupsByID(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for i := range candidates {
+		for _, rg := range groups {
+			if rg.ID == candidates[i].group.ID {
+				candidates[i].group = rg
+			}
+		}
+	}
+	return nil
+}
+
+func isVariant(rg musicbrainz.ReleaseGroup) bool {
+	return slices.ContainsFunc(rg.SecondaryTypes, func(t string) bool { return slices.Contains(variants, t) })
+}
+
+func extends(wanted, found string) bool {
+	short, long := normalize(wanted), normalize(found)
+	return len([]rune(short)) >= minExtendedLength && strings.HasPrefix(long, short+" ")
 }
 
 func distance(value string, reference *date.Date) time.Duration {
@@ -169,27 +286,53 @@ func titleSimilarity(wanted, found string) float64 {
 	return max(full, base*decoratedTitleScore)
 }
 
-func artistSimilarity(wanted []string, credits []musicbrainz.ArtistCredit) float64 {
+func artistSimilarity(wanted []wantedArtist, credits []musicbrainz.ArtistCredit, near bool) float64 {
 	var total float64
 	var credited string
 	for _, c := range credits {
 		credited += c.Name + c.JoinPhrase
 	}
-	for _, name := range wanted {
+	var names []string
+	for _, artist := range wanted {
+		names = append(names, artist.name)
 		var best float64
 		for _, c := range credits {
-			names := []string{c.Name, c.Artist.Name}
-			for _, alias := range c.Artist.Aliases {
-				names = append(names, alias.Name)
-			}
-			for _, candidate := range names {
-				best = max(best, similarity(normalize(name), normalize(candidate)))
-			}
+			best = max(best, artist.similarity(c, near))
 		}
 		total += best
 	}
-	joined := similarity(withoutConnectors(strings.Join(wanted, " ")), withoutConnectors(credited))
+	joined := similarity(withoutConnectors(strings.Join(names, " ")), withoutConnectors(credited))
 	return max(total/float64(len(wanted)), joined)
+}
+
+func (w wantedArtist) similarity(credit musicbrainz.ArtistCredit, near bool) float64 {
+	if slices.Contains(w.ids, credit.Artist.ID) {
+		return 1
+	}
+	names := []string{credit.Name, credit.Artist.Name}
+	for _, alias := range credit.Artist.Aliases {
+		names = append(names, alias.Name)
+	}
+	if last, first, ok := strings.Cut(credit.Artist.SortName, ", "); ok {
+		names = append(names, first+" "+last)
+	}
+	var best float64
+	for _, name := range names {
+		if name == "" {
+			continue
+		}
+		best = max(best,
+			similarity(normalize(w.name), normalize(name)),
+			similarity(normalize(withoutBrackets(w.name)), normalize(name))*decoratedTitleScore)
+		if near && extends(w.name, name) {
+			best = max(best, extendedNameScore)
+		}
+	}
+	return best
+}
+
+func withoutBrackets(name string) string {
+	return cmp.Or(strings.TrimSpace(anyBracket.ReplaceAllString(name, "")), name)
 }
 
 func baseTitle(title string) string {

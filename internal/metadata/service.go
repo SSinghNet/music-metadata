@@ -36,9 +36,10 @@ var (
 type Catalog interface {
 	SearchArtists(ctx context.Context, text string, limit, offset int) (musicbrainz.Page[musicbrainz.Artist], error)
 	SearchReleaseGroups(ctx context.Context, text string, limit, offset int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error)
-	FindReleaseGroups(ctx context.Context, title string, artists []string) ([]musicbrainz.ReleaseGroup, error)
+	FindArtists(ctx context.Context, name string) ([]musicbrainz.Artist, error)
+	FindReleaseGroups(ctx context.Context, title string, artists musicbrainz.ArtistFilter) ([]musicbrainz.ReleaseGroup, error)
 	FindReleaseGroupsByID(ctx context.Context, ids []string) ([]musicbrainz.ReleaseGroup, error)
-	FindRecordings(ctx context.Context, title string, artists []string) ([]musicbrainz.Recording, error)
+	FindRecordings(ctx context.Context, title string, artists musicbrainz.ArtistFilter) ([]musicbrainz.Recording, error)
 	Artist(ctx context.Context, id string) (musicbrainz.Artist, error)
 	ReleaseGroup(ctx context.Context, id string) (musicbrainz.ReleaseGroup, error)
 	OfficialReleases(ctx context.Context, releaseGroupID string) ([]musicbrainz.Release, error)

@@ -131,3 +131,128 @@ func TestMatchRejectsIncompleteRequests(t *testing.T) {
 		}
 	}
 }
+
+func TestExtendedTitleNeedsCloseDateAndNoVariant(t *testing.T) {
+	base := musicbrainz.ReleaseGroup{Title: "Harbor (Original Score)", FirstReleaseDate: "2026-11-20", SecondaryTypes: []string{"Soundtrack"}, ArtistCredit: credit("Ana", "Bo")}
+	changed := func(change func(*musicbrainz.ReleaseGroup)) musicbrainz.ReleaseGroup {
+		rg := base
+		change(&rg)
+		return rg
+	}
+	cases := []struct {
+		name  string
+		group musicbrainz.ReleaseGroup
+		want  bool
+	}{
+		{"close date", base, true},
+		{"old release", changed(func(rg *musicbrainz.ReleaseGroup) { rg.FirstReleaseDate = "2019-11-20" }), false},
+		{"year only", changed(func(rg *musicbrainz.ReleaseGroup) { rg.FirstReleaseDate = "2026" }), false},
+		{"undated", changed(func(rg *musicbrainz.ReleaseGroup) { rg.FirstReleaseDate = "" }), false},
+		{"remix version", changed(func(rg *musicbrainz.ReleaseGroup) { rg.SecondaryTypes = []string{"Remix"} }), false},
+		{"longer word", changed(func(rg *musicbrainz.ReleaseGroup) { rg.Title = "Harborside Nights" }), false},
+		{"other artist", changed(func(rg *musicbrainz.ReleaseGroup) { rg.ArtistCredit = credit("Someone Else") }), false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			resp := matchAlbum(t, []musicbrainz.ReleaseGroup{c.group}, &pb.MatchReleaseRequest{
+				Title: "Harbor", Artists: []string{"Ana and Bo"}, ReferenceDate: &date.Date{Year: 2026, Month: 12, Day: 4}})
+			if (resp.Match != nil) != c.want {
+				t.Fatalf("resp = %v", resp)
+			}
+		})
+	}
+}
+
+func TestScrapedTitleLongerThanFoundTitleIsNotExtended(t *testing.T) {
+	resp := matchAlbum(t, []musicbrainz.ReleaseGroup{{Title: "Harbor", FirstReleaseDate: "2026-11-20", ArtistCredit: credit("Ana")}},
+		&pb.MatchReleaseRequest{Title: "Harbor Remixes", Artists: []string{"Ana"}, ReferenceDate: &date.Date{Year: 2026, Month: 12, Day: 4}})
+	if resp.Match != nil {
+		t.Fatalf("match = %v", resp.Match)
+	}
+}
+
+func TestArtistNameVariations(t *testing.T) {
+	cases := []struct {
+		name, wanted, found, released string
+		want                          bool
+	}{
+		{"bracketed note", "Mira (Jo B. Lane)", "Mira", "2019-01-01", true},
+		{"longer name, close date", "Nilo", "NILO ** 4ever", "2026-11-20", true},
+		{"longer name, old date", "Nilo", "Nilo Santos", "2019-01-01", false},
+		{"V/A", "V/A", "Various Artists", "2019-01-01", true},
+		{"V.A.", "V.A.", "Various Artists", "2019-01-01", true},
+		{"Various", "Various", "Various Artists", "2019-01-01", true},
+		{"similar initials", "V/B", "Various Artists", "2026-11-20", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			resp := matchAlbum(t, []musicbrainz.ReleaseGroup{{Title: "Harbor", FirstReleaseDate: c.released, ArtistCredit: credit(c.found)}},
+				&pb.MatchReleaseRequest{Title: "Harbor", Artists: []string{c.wanted}, ReferenceDate: &date.Date{Year: 2026, Month: 12, Day: 4}})
+			if (resp.Match != nil) != c.want {
+				t.Fatalf("resp = %v", resp)
+			}
+		})
+	}
+}
+
+func TestArtistIsResolvedByAliasOnlyWhenNameSearchFails(t *testing.T) {
+	native := musicbrainz.Artist{ID: "a1", Name: "山田花子", SortName: "Yamada, Hanako"}
+	release := musicbrainz.ReleaseGroup{ID: "rg1", Title: "Harbor", ArtistCredit: []musicbrainz.ArtistCredit{{Name: native.Name, Artist: musicbrainz.Artist{ID: "a1"}}}}
+	request := func() *pb.MatchReleaseRequest {
+		return &pb.MatchReleaseRequest{Title: "Harbor", Artists: []string{"Hanako Yamada"}, Kind: pb.ReleaseKind_RELEASE_KIND_ALBUM}
+	}
+
+	catalog := &fakeCatalog{artists: musicbrainz.Page[musicbrainz.Artist]{Items: []musicbrainz.Artist{{ID: "a2", Name: "Hanako"}, native}}, groupsByArtistID: []musicbrainz.ReleaseGroup{release}}
+	resp, err := NewService(catalog).MatchRelease(context.Background(), request())
+	if err != nil || resp.Match.GetRelease().GetId() != "rg1" {
+		t.Fatalf("resp=%v err=%v", resp, err)
+	}
+
+	catalog = &fakeCatalog{groups: musicbrainz.Page[musicbrainz.ReleaseGroup]{Items: []musicbrainz.ReleaseGroup{{ID: "rg2", Title: "Harbor", ArtistCredit: credit("Hanako Yamada")}}}}
+	resp, err = NewService(catalog).MatchRelease(context.Background(), request())
+	if err != nil || resp.Match.GetRelease().GetId() != "rg2" || catalog.artistLookups != 0 {
+		t.Fatalf("resp=%v err=%v lookups=%d", resp, err, catalog.artistLookups)
+	}
+}
+
+func TestTrackPrefersReleaseNamedAfterItOnTheSameDay(t *testing.T) {
+	on := func(id, title string) musicbrainz.Release {
+		return musicbrainz.Release{Status: "Official", Date: "2026-10-16", ReleaseGroup: musicbrainz.ReleaseGroup{ID: id, Title: title}}
+	}
+	catalog := &fakeCatalog{recordings: []musicbrainz.Recording{{ID: "r1", Title: "Harbor", ArtistCredit: credit("Ana"),
+		Releases: []musicbrainz.Release{on("ep", "Night Songs"), on("single", "Harbor")}}}}
+	resp, err := NewService(catalog).MatchRelease(context.Background(), &pb.MatchReleaseRequest{
+		Title: "Harbor", Artists: []string{"Ana"}, Kind: pb.ReleaseKind_RELEASE_KIND_TRACK})
+	if err != nil || resp.Match.GetRelease().GetId() != "single" {
+		t.Fatalf("resp=%v err=%v", resp, err)
+	}
+}
+
+func TestEquallyExtendedTitlesAreAmbiguous(t *testing.T) {
+	volume := func(title, released string) musicbrainz.ReleaseGroup {
+		return musicbrainz.ReleaseGroup{Title: title, FirstReleaseDate: released, ArtistCredit: credit("Ana")}
+	}
+	request := func() *pb.MatchReleaseRequest {
+		return &pb.MatchReleaseRequest{Title: "Harbor", Artists: []string{"Ana"}, ReferenceDate: &date.Date{Year: 2026, Month: 11, Day: 27}}
+	}
+	volumes := []musicbrainz.ReleaseGroup{volume("Harbor (Vol. I)", "2026-11-26"), volume("Harbor (Vol. II)", "2026-11-27")}
+	if resp := matchAlbum(t, volumes, request()); resp.Match != nil || len(resp.Candidates) != 2 {
+		t.Fatalf("resp = %v", resp)
+	}
+	resp := matchAlbum(t, append(volumes, volume("Harbor", "2020-01-01")), request())
+	if resp.Match.GetRelease().GetTitle() != "Harbor" {
+		t.Fatalf("exact title should win: %v", resp)
+	}
+}
+
+func TestIdenticalReleasesMatchTheSameIDInAnyOrder(t *testing.T) {
+	one := musicbrainz.ReleaseGroup{ID: "a", Title: "Harbor", FirstReleaseDate: "2026-11-20", ArtistCredit: credit("Ana")}
+	two := one
+	two.ID = "b"
+	for _, groups := range [][]musicbrainz.ReleaseGroup{{one, two}, {two, one}} {
+		resp := matchAlbum(t, groups, &pb.MatchReleaseRequest{Title: "Harbor", Artists: []string{"Ana"}})
+		if resp.Match.GetRelease().GetId() != "a" {
+			t.Fatalf("match = %v", resp.Match)
+		}
+	}
+}

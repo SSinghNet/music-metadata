@@ -67,3 +67,21 @@ func TestArtistReleaseGroupsFiltersByType(t *testing.T) {
 		t.Fatalf("page=%+v err=%v url=%s", page, err, seen)
 	}
 }
+
+func TestArtistFilterUsesIDsWhenResolved(t *testing.T) {
+	c, seen := recorded(t, `{"release-groups":[]}`)
+	for _, test := range []struct {
+		filter ArtistFilter
+		want   string
+	}{
+		{ArtistFilter{Names: []string{"AC/DC"}}, `releasegroup:(x) AND (artist:(ac\/dc) OR creditname:(ac\/dc))`},
+		{ArtistFilter{Names: []string{"AC/DC"}, IDs: []string{"a1", "a2"}}, `releasegroup:(x) AND arid:(a1 OR a2)`},
+	} {
+		if _, err := c.FindReleaseGroups(context.Background(), "x", test.filter); err != nil {
+			t.Fatal(err)
+		}
+		if got := seen.Query().Get("query"); got != test.want {
+			t.Errorf("query = %s, want %s", got, test.want)
+		}
+	}
+}

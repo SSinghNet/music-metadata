@@ -38,7 +38,8 @@ go run ./cmd/musicmetadata -query "Radiohead"
 
 - IDs are MusicBrainz IDs. A merged ID still works, but the response carries the current one, so store the ID from the response.
 - An empty `match` is normal for new music. The release may not be in MusicBrainz yet, so try again later.
-- Set `reference_date` on a match to tell apart releases with the same title, such as Weezer's self-titled albums.
+- Set `reference_date` on every match. It tells apart releases with the same title, such as Weezer's self-titled albums, and lets a shortened title match its full one.
+- `match` is also empty when two releases fit equally well. Both are in `candidates`.
 - `unavailable_sources` lists optional sources that failed. Fetch again later to fill the gaps.
 - `cover_art_url` is not checked and can return 404.
 - MusicBrainz allows 1 request per second per IP and drops searches when it is busy. Use deadlines of about 30 seconds, keep concurrency low, and retry `UNAVAILABLE`. Run one instance per IP.
