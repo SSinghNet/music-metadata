@@ -15,11 +15,15 @@ func main() {
 	// releaseType := flag.String("type", "track", "Type of Release")
 
 	flag.Parse()
+	if len(*query) < 1 {
+		return
+	}
 
 	// fmt.Println(*name)
 	// fmt.Println(*artists)
 	// fmt.Println(*album)
 	// fmt.Println(*year)
-	// MBSearchForRelease("fuck me eyes")
+
 	fmt.Println(musicbrainz.MBSearchForArtist(*query))
+	fmt.Println(musicbrainz.MBSearchForRelease(*query))
 }

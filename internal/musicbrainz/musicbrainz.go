@@ -26,20 +26,34 @@ func urlBuilder(endpoint string, query string) string {
 	return fmt.Sprintf("%s/%s/?query=%s&fmt=json", baseUrl, endpoint, escapedQuery)
 }
 
-func MBSearchForRelease(query string) []MBRelease {
-	endpoint := "release-group"
+func callEndpoint[T any](endpoint string, query string, _ T) (T, error) {
 	resp, err := http.Get(urlBuilder(endpoint, query))
 	if err != nil {
-		log.Fatal(err)
+		var zero T
+		return zero, err
 	}
 
 	bodyBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		log.Fatal(err)
+		var zero T
+		return zero, err
 	}
 
-	var structRes MBReleaseGroupSearchResponse
+	var structRes T
 	err = json.Unmarshal(bodyBytes, &structRes)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+
+	return structRes, err
+}
+
+func MBSearchForRelease(query string) []MBRelease {
+	endpoint := "release-group"
+	var returnType MBReleaseGroupSearchResponse
+
+	structRes, err := callEndpoint(endpoint, query, returnType)
 	if err != nil {
 		log.Fatal(err)
 	}
