@@ -1,0 +1,98 @@
+package wikipedia
+
+import (
+	"context"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/SSinghNet/music-metadata/internal/httpx"
+)
+
+const (
+	DefaultWikidataURL  = "https://www.wikidata.org/w/api.php"
+	DefaultWikipediaURL = "https://en.wikipedia.org/api/rest_v1"
+	License             = "CC BY-SA 4.0"
+)
+
+type Summary struct {
+	Text     string
+	PageURL  string
+	ImageURL string
+}
+
+type Client struct {
+	wikidataURL, wikipediaURL string
+	http                      *httpx.Client
+}
+
+func New(wikidataURL, wikipediaURL, userAgent string) *Client {
+	return &Client{
+		wikidataURL:  wikidataURL,
+		wikipediaURL: wikipediaURL,
+		http: httpx.New(httpx.Options{
+			UserAgent: userAgent,
+			Interval:  300 * time.Millisecond,
+			Timeout:   5 * time.Second,
+			Attempts:  2,
+			Backoff:   500 * time.Millisecond,
+		}),
+	}
+}
+
+func (c *Client) Summary(ctx context.Context, wikidataID string) (Summary, error) {
+	title, err := c.englishTitle(ctx, wikidataID)
+	if err != nil || title == "" {
+		return Summary{}, err
+	}
+
+	var page struct {
+		Type        string `json:"type"`
+		Extract     string `json:"extract"`
+		ContentURLs struct {
+			Desktop struct {
+				Page string `json:"page"`
+			} `json:"desktop"`
+		} `json:"content_urls"`
+		OriginalImage struct {
+			Source string `json:"source"`
+		} `json:"originalimage"`
+	}
+	path := url.PathEscape(strings.ReplaceAll(title, " ", "_"))
+	if err := c.http.Get(ctx, c.wikipediaURL+"/page/summary/"+path, &page); err != nil {
+		return Summary{}, err
+	}
+	if page.Type != "standard" {
+		return Summary{}, nil
+	}
+	return Summary{
+		Text:     page.Extract,
+		PageURL:  page.ContentURLs.Desktop.Page,
+		ImageURL: page.OriginalImage.Source,
+	}, nil
+}
+
+func (c *Client) englishTitle(ctx context.Context, wikidataID string) (string, error) {
+	var out struct {
+		Entities map[string]struct {
+			Sitelinks map[string]struct {
+				Title string `json:"title"`
+			} `json:"sitelinks"`
+		} `json:"entities"`
+	}
+	params := url.Values{
+		"action":     {"wbgetentities"},
+		"ids":        {wikidataID},
+		"props":      {"sitelinks"},
+		"sitefilter": {"enwiki"},
+		"redirects":  {"yes"},
+		"format":     {"json"},
+	}
+	if err := c.http.Get(ctx, c.wikidataURL+"?"+params.Encode(), &out); err != nil {
+		return "", err
+	}
+	for _, entity := range out.Entities {
+		return entity.Sitelinks["enwiki"].Title, nil
+	}
+	return "", nil
+}

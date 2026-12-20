@@ -1,0 +1,123 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+
+	"github.com/SSinghNet/music-metadata/internal/httpx"
+	"github.com/SSinghNet/music-metadata/internal/metadata"
+)
+
+type fakeService struct {
+	Service
+	err     error
+	search  *pb.SearchRequest
+	match   *pb.MatchReleaseRequest
+	expires bool
+}
+
+func (f *fakeService) Search(ctx context.Context, req *pb.SearchRequest) (*pb.SearchResponse, error) {
+	_, f.expires = ctx.Deadline()
+	f.search = req
+	return &pb.SearchResponse{TotalArtists: 1}, f.err
+}
+
+func (f *fakeService) GetRelease(_ context.Context, id string) (*pb.Release, error) {
+	return &pb.Release{Id: id}, f.err
+}
+
+func (f *fakeService) MatchRelease(_ context.Context, req *pb.MatchReleaseRequest) (*pb.MatchReleaseResponse, error) {
+	f.match = req
+	return &pb.MatchReleaseResponse{}, f.err
+}
+
+func start(t *testing.T, service Service) (pb.MetadataServiceClient, string) {
+	t.Helper()
+	listener := bufconn.Listen(1 << 20)
+	srv := NewGRPC(service)
+	go srv.Serve(listener)
+	t.Cleanup(srv.Stop)
+	conn, err := grpc.NewClient("passthrough:///test", grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	gateway, err := NewGateway(t.Context(), conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := httptest.NewServer(gateway)
+	t.Cleanup(web.Close)
+	return pb.NewMetadataServiceClient(conn), web.URL
+}
+
+func TestErrorCodes(t *testing.T) {
+	for want, err := range map[codes.Code]error{
+		codes.InvalidArgument:  fmt.Errorf("%w: bad", metadata.ErrInvalid),
+		codes.NotFound:         httpx.ErrNotFound,
+		codes.DeadlineExceeded: errors.Join(context.DeadlineExceeded, &httpx.StatusError{Code: 503}),
+		codes.Canceled:         context.Canceled,
+		codes.Unavailable:      &httpx.StatusError{Code: 503},
+	} {
+		client, _ := start(t, &fakeService{err: err})
+		_, got := client.GetRelease(context.Background(), &pb.GetReleaseRequest{Id: "x"})
+		if status.Code(got) != want {
+			t.Errorf("%v: code = %v, want %v", err, status.Code(got), want)
+		}
+	}
+}
+
+func request(t *testing.T, method, url, body string) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, strings.NewReader(body))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(raw)
+}
+
+func TestHTTPRoutes(t *testing.T) {
+	service := &fakeService{}
+	_, url := start(t, service)
+
+	code, body := request(t, "GET", url+"/v1/search?query=ok+computer&types=ENTITY_TYPE_RELEASE&page_size=5", "")
+	if code != 200 || !strings.Contains(body, `"total_artists"`) || service.search.Query != "ok computer" ||
+		service.search.Types[0] != pb.EntityType_ENTITY_TYPE_RELEASE || service.search.PageSize != 5 {
+		t.Errorf("search: %d %s %v", code, body, service.search)
+	}
+	if !service.expires {
+		t.Error("request without a deadline was not given one")
+	}
+	if code, body = request(t, "GET", url+"/v1/releases/abc", ""); code != 200 || !strings.Contains(body, `"abc"`) {
+		t.Errorf("release: %d %s", code, body)
+	}
+	code, body = request(t, "POST", url+"/v1/releases:match", `{"title":"Igor","artists":["Tyler, The Creator"],"kind":"RELEASE_KIND_ALBUM"}`)
+	if code != 200 || service.match.GetTitle() != "Igor" {
+		t.Errorf("match: %d %s", code, body)
+	}
+	if code, body = request(t, "GET", url+"/healthz", ""); code != 200 {
+		t.Errorf("healthz: %d %s", code, body)
+	}
+	service.err = httpx.ErrNotFound
+	if code, _ = request(t, "GET", url+"/v1/releases/abc", ""); code != 404 {
+		t.Errorf("missing release: %d", code)
+	}
+}

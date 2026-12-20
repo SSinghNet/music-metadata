@@ -1,0 +1,193 @@
+package httpx
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"golang.org/x/time/rate"
+)
+
+const (
+	DefaultUserAgent = "music-metadata/0.1 ( https://github.com/SSinghNet/music-metadata )"
+	maxResponseBytes = 16 << 20
+	maxRetryDelay    = 10 * time.Second
+)
+
+var ErrNotFound = errors.New("not found")
+
+type StatusError struct {
+	Host       string
+	Code       int
+	RetryAfter time.Duration
+}
+
+func (e *StatusError) Error() string { return fmt.Sprintf("%s returned status %d", e.Host, e.Code) }
+
+type Options struct {
+	UserAgent         string
+	Interval          time.Duration
+	Timeout           time.Duration
+	Attempts          int
+	Backoff           time.Duration
+	FollowRateHeaders bool
+}
+
+type Client struct {
+	http    *http.Client
+	opts    Options
+	limiter *rate.Limiter
+
+	mu          sync.Mutex
+	pausedUntil time.Time
+}
+
+func New(opts Options) *Client {
+	if opts.UserAgent == "" {
+		opts.UserAgent = DefaultUserAgent
+	}
+	opts.Attempts = max(opts.Attempts, 1)
+	return &Client{
+		http:    &http.Client{Timeout: opts.Timeout},
+		opts:    opts,
+		limiter: rate.NewLimiter(rate.Every(opts.Interval), 1),
+	}
+}
+
+func (c *Client) Get(ctx context.Context, url string, out any) error {
+	return c.do(ctx, http.MethodGet, url, nil, out)
+}
+
+func (c *Client) Post(ctx context.Context, url string, in, out any) error {
+	body, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	return c.do(ctx, http.MethodPost, url, body, out)
+}
+
+func (c *Client) do(ctx context.Context, method, url string, body []byte, out any) error {
+	var err error
+	for attempt := range c.opts.Attempts {
+		if attempt > 0 {
+			if waitErr := sleep(ctx, c.retryDelay(attempt, err)); waitErr != nil {
+				return errors.Join(waitErr, err)
+			}
+		}
+		if waitErr := c.waitTurn(ctx); waitErr != nil {
+			return errors.Join(waitErr, err)
+		}
+		err = c.once(ctx, method, url, body, out)
+		if err == nil || ctx.Err() != nil || !retryable(err) {
+			return err
+		}
+	}
+	return err
+}
+
+func (c *Client) waitTurn(ctx context.Context) error {
+	c.mu.Lock()
+	pause := time.Until(c.pausedUntil)
+	c.mu.Unlock()
+	if err := sleep(ctx, pause); err != nil {
+		return err
+	}
+	if err := c.limiter.Wait(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return fmt.Errorf("%w: %v", context.DeadlineExceeded, err)
+	}
+	return nil
+}
+
+type decodeError struct{ err error }
+
+func (e *decodeError) Error() string { return "decode response: " + e.err.Error() }
+func (e *decodeError) Unwrap() error { return e.err }
+
+func (c *Client) once(ctx context.Context, method, url string, body []byte, out any) error {
+	req, err := http.NewRequestWithContext(ctx, method, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", c.opts.UserAgent)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	c.recordRateHeaders(resp.Header)
+
+	switch {
+	case resp.StatusCode == http.StatusNotFound:
+		return ErrNotFound
+	case resp.StatusCode != http.StatusOK:
+		seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
+		return &StatusError{Host: req.URL.Host, Code: resp.StatusCode, RetryAfter: time.Duration(seconds) * time.Second}
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(out); err != nil {
+		return &decodeError{err}
+	}
+	return nil
+}
+
+func (c *Client) recordRateHeaders(h http.Header) {
+	if !c.opts.FollowRateHeaders || h.Get("X-RateLimit-Remaining") != "0" {
+		return
+	}
+	seconds, err := strconv.Atoi(h.Get("X-RateLimit-Reset-In"))
+	if err != nil {
+		return
+	}
+	c.mu.Lock()
+	c.pausedUntil = time.Now().Add(time.Duration(seconds) * time.Second)
+	c.mu.Unlock()
+}
+
+func (c *Client) retryDelay(attempt int, err error) time.Duration {
+	delay := c.opts.Backoff << (attempt - 1)
+	if status, ok := errors.AsType[*StatusError](err); ok && status.RetryAfter > 0 {
+		delay = status.RetryAfter
+	}
+	delay += time.Duration(rand.Int64N(int64(c.opts.Backoff)/2 + 1))
+	return min(delay, maxRetryDelay)
+}
+
+func retryable(err error) bool {
+	if errors.Is(err, ErrNotFound) {
+		return false
+	}
+	if status, ok := errors.AsType[*StatusError](err); ok {
+		return status.Code == http.StatusTooManyRequests || status.Code >= 500
+	}
+	_, badBody := errors.AsType[*decodeError](err)
+	return !badBody
+}
+
+func sleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}

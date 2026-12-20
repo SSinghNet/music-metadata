@@ -1,0 +1,116 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"log"
+	"net/http"
+	"time"
+
+	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
+	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/health"
+	"google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/reflection"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/SSinghNet/music-metadata/internal/httpx"
+	"github.com/SSinghNet/music-metadata/internal/metadata"
+)
+
+const defaultDeadline = 30 * time.Second
+
+type Service interface {
+	Search(context.Context, *pb.SearchRequest) (*pb.SearchResponse, error)
+	GetArtist(ctx context.Context, id string) (*pb.Artist, error)
+	GetRelease(ctx context.Context, id string) (*pb.Release, error)
+	ListArtistReleases(context.Context, *pb.ListArtistReleasesRequest) (*pb.ListArtistReleasesResponse, error)
+	MatchRelease(context.Context, *pb.MatchReleaseRequest) (*pb.MatchReleaseResponse, error)
+}
+
+type handler struct {
+	pb.UnimplementedMetadataServiceServer
+	service Service
+}
+
+func NewGRPC(service Service) *grpc.Server {
+	srv := grpc.NewServer(grpc.UnaryInterceptor(intercept))
+	pb.RegisterMetadataServiceServer(srv, &handler{service: service})
+	grpc_health_v1.RegisterHealthServer(srv, health.NewServer())
+	reflection.Register(srv)
+	return srv
+}
+
+func NewGateway(ctx context.Context, conn *grpc.ClientConn) (http.Handler, error) {
+	mux := runtime.NewServeMux(
+		runtime.WithMarshalerOption(runtime.MIMEWildcard, &runtime.JSONPb{
+			MarshalOptions:   protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true},
+			UnmarshalOptions: protojson.UnmarshalOptions{DiscardUnknown: true},
+		}),
+		runtime.WithHealthzEndpoint(grpc_health_v1.NewHealthClient(conn)),
+	)
+	return mux, pb.RegisterMetadataServiceHandler(ctx, mux, conn)
+}
+
+func (h *handler) Search(ctx context.Context, req *pb.SearchRequest) (*pb.SearchResponse, error) {
+	return h.service.Search(ctx, req)
+}
+
+func (h *handler) GetArtist(ctx context.Context, req *pb.GetArtistRequest) (*pb.GetArtistResponse, error) {
+	artist, err := h.service.GetArtist(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	return &pb.GetArtistResponse{Artist: artist}, nil
+}
+
+func (h *handler) GetRelease(ctx context.Context, req *pb.GetReleaseRequest) (*pb.GetReleaseResponse, error) {
+	release, err := h.service.GetRelease(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	return &pb.GetReleaseResponse{Release: release}, nil
+}
+
+func (h *handler) ListArtistReleases(ctx context.Context, req *pb.ListArtistReleasesRequest) (*pb.ListArtistReleasesResponse, error) {
+	return h.service.ListArtistReleases(ctx, req)
+}
+
+func (h *handler) MatchRelease(ctx context.Context, req *pb.MatchReleaseRequest) (*pb.MatchReleaseResponse, error) {
+	return h.service.MatchRelease(ctx, req)
+}
+
+func intercept(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultDeadline)
+		defer cancel()
+	}
+	resp, err := next(ctx, req)
+	if err != nil {
+		return nil, toStatus(info.FullMethod, err)
+	}
+	return resp, nil
+}
+
+func toStatus(method string, err error) error {
+	if _, ok := status.FromError(err); ok {
+		return err
+	}
+	switch {
+	case errors.Is(err, metadata.ErrInvalid):
+		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, httpx.ErrNotFound):
+		return status.Error(codes.NotFound, "not found")
+	case errors.Is(err, context.Canceled):
+		return status.Error(codes.Canceled, "canceled")
+	case errors.Is(err, context.DeadlineExceeded):
+		return status.Error(codes.DeadlineExceeded, "deadline exceeded")
+	default:
+		log.Printf("%s: %v", method, err)
+		return status.Error(codes.Unavailable, "metadata source is unavailable")
+	}
+}

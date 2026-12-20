@@ -1,15 +1,53 @@
 # music-metadata
 
-A CLI tool for looking up music metadata from MusicBrainz and Last.fm.
+Stateless gRPC and HTTP service for looking up artists and releases. It merges MusicBrainz, ListenBrainz and Wikipedia, and needs no API keys. It stores nothing, so callers should save what they fetch.
+
+The contract is in [music-contracts](https://github.com/SSinghNet/music-contracts).
 
 ## Run
 
 ```sh
-go run ./cmd/musicmetadata
+go run ./cmd/server
 ```
 
-## Build
+gRPC listens on `GRPC_PORT` (9090) and HTTP on `PORT` (8081). Set `USER_AGENT` to identify a fork to the upstream APIs.
+
+| HTTP | RPC |
+| --- | --- |
+| `GET /v1/search?query=radiohead` | `Search` |
+| `GET /v1/artists/{id}` | `GetArtist` |
+| `GET /v1/artists/{id}/releases?types=RELEASE_TYPE_ALBUM` | `ListArtistReleases` |
+| `GET /v1/releases/{id}` | `GetRelease` |
+| `POST /v1/releases:match` | `MatchRelease` |
 
 ```sh
-go build -o musicmetadata ./cmd/musicmetadata
+curl -X POST localhost:8081/v1/releases:match -d '{
+  "title": "Igor",
+  "artists": ["Tyler, The Creator"],
+  "kind": "RELEASE_KIND_ALBUM"
+}'
 ```
+
+`GET /healthz` reports health. There is also a CLI:
+
+```sh
+go run ./cmd/musicmetadata -query "Radiohead"
+```
+
+## Using the results
+
+- IDs are MusicBrainz IDs. A merged ID still works, but the response carries the current one, so store the ID from the response.
+- An empty `match` is normal for new music. The release may not be in MusicBrainz yet, so try again later.
+- Set `reference_date` on a match to tell apart releases with the same title, such as Weezer's self-titled albums.
+- `unavailable_sources` lists optional sources that failed. Fetch again later to fill the gaps.
+- `cover_art_url` is not checked and can return 404.
+- MusicBrainz allows 1 request per second per IP and drops searches when it is busy. Use deadlines of about 30 seconds, keep concurrency low, and retry `UNAVAILABLE`. Run one instance per IP.
+
+## Licences
+
+| Data | Licence |
+| --- | --- |
+| MusicBrainz names, dates, credits, links | CC0 |
+| MusicBrainz genres and ratings | CC BY-NC-SA 3.0: non-commercial, with credit |
+| Wikipedia `bio` and `description` | CC BY-SA 4.0: show `source_url` |
+| `image_url` and cover art | Varies by image |

@@ -1,20 +1,29 @@
 # music-metadata
 
-Go CLI for looking up music metadata. It uses only the standard library.
+Stateless Go service for looking up artists and releases over gRPC and HTTP.
 
-- `cmd/musicmetadata`: the CLI. It takes one flag, `-query`, and prints nothing without it
-- `internal/musicbrainz`: artist and release group search
-- `internal/lastfm`: an empty stub. Last.fm lookup does not work yet
+- `cmd/server`: gRPC server, HTTP gateway and shutdown
+- `cmd/musicmetadata`: CLI that searches with `-query`
+- `internal/server`: gRPC handlers and error codes
+- `internal/metadata`: merges sources, picks editions and scores matches
+- `internal/musicbrainz`: required source, used for all search and lookup
+- `internal/listenbrainz`, `internal/wikipedia`: optional sources, connected in `internal/metadata/extras.go`
+- `internal/httpx`: shared rate limiting and retry
+
+The proto and generated code are in the `music-contracts` repo. To add an optional source, implement `metadata.Extra`, add it to `NewLiveService`, and add a `Source` value to the contract.
 
 ## Commands
 
 ```sh
-go run ./cmd/musicmetadata -query "Radiohead"
-go build -o musicmetadata ./cmd/musicmetadata
+go run ./cmd/server
+go build ./...
 go vet ./...
+go test -race ./...
 ```
 
-There are no tests yet. Running the CLI calls the live MusicBrainz API.
+Tests are offline. Running the server or the CLI calls live APIs.
+
+To build against an unpublished contract, create a `go.work` that uses `.` and `../music-contracts`. It is gitignored.
 
 ## Comments and decisions
 

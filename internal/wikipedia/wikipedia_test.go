@@ -1,0 +1,49 @@
+package wikipedia
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func summaryFrom(t *testing.T, sitelinks, page string) (Summary, error, string) {
+	t.Helper()
+	var requested string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/wikidata" {
+			w.Write([]byte(`{"entities":{"Q1":{"sitelinks":` + sitelinks + `}}}`))
+			return
+		}
+		requested = r.URL.EscapedPath()
+		w.Write([]byte(page))
+	}))
+	defer srv.Close()
+	got, err := New(srv.URL+"/wikidata", srv.URL, "").Summary(context.Background(), "Q1")
+	return got, err, requested
+}
+
+func TestSummary(t *testing.T) {
+	got, err, path := summaryFrom(t, `{"enwiki":{"title":"AC/DC (band)"}}`,
+		`{"type":"standard","extract":"AC/DC are a band.","content_urls":{"desktop":{"page":"https://en.wikipedia.org/wiki/AC/DC"}},"originalimage":{"source":"https://img"}}`)
+	if err != nil || got.Text != "AC/DC are a band." || got.ImageURL != "https://img" || got.PageURL == "" {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+	if path != "/page/summary/AC%2FDC_%28band%29" {
+		t.Fatalf("path = %s", path)
+	}
+}
+
+func TestSummaryIsEmptyWithoutEnglishPage(t *testing.T) {
+	got, err, path := summaryFrom(t, `{}`, `{}`)
+	if err != nil || got != (Summary{}) || path != "" {
+		t.Fatalf("got=%+v err=%v path=%s", got, err, path)
+	}
+}
+
+func TestSummaryIgnoresDisambiguationPage(t *testing.T) {
+	got, err, _ := summaryFrom(t, `{"enwiki":{"title":"X"}}`, `{"type":"disambiguation","extract":"X may refer to"}`)
+	if err != nil || got != (Summary{}) {
+		t.Fatalf("got=%+v err=%v", got, err)
+	}
+}

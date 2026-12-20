@@ -1,19 +1,32 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
-	"musicmetadata/internal/musicbrainz"
+	"log"
+	"os"
+	"os/signal"
+
+	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
+	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/SSinghNet/music-metadata/internal/metadata"
 )
 
 func main() {
-	query := flag.String("query", "", "Generic Query")
-
+	query := flag.String("query", "", "artist or release to search for")
 	flag.Parse()
-	if len(*query) < 1 {
-		return
+	if *query == "" {
+		flag.Usage()
+		os.Exit(2)
 	}
 
-	fmt.Println(musicbrainz.MBSearchForArtist(*query))
-	fmt.Println(musicbrainz.MBSearchForRelease(*query))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	resp, err := metadata.NewLiveService(os.Getenv("USER_AGENT")).Search(ctx, &pb.SearchRequest{Query: *query})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(protojson.MarshalOptions{Multiline: true, UseProtoNames: true}.Format(resp))
 }

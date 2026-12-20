@@ -1,5 +1,0 @@
-package lastfm
-
-func SearchForAlbum() {
-	
-}

@@ -1,0 +1,210 @@
+package metadata
+
+import (
+	"cmp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
+	"google.golang.org/genproto/googleapis/type/date"
+	"google.golang.org/protobuf/types/known/durationpb"
+
+	"github.com/SSinghNet/music-metadata/internal/musicbrainz"
+)
+
+var releaseTypeNames = map[pb.ReleaseType]string{
+	pb.ReleaseType_RELEASE_TYPE_ALBUM:     "album",
+	pb.ReleaseType_RELEASE_TYPE_EP:        "ep",
+	pb.ReleaseType_RELEASE_TYPE_SINGLE:    "single",
+	pb.ReleaseType_RELEASE_TYPE_BROADCAST: "broadcast",
+	pb.ReleaseType_RELEASE_TYPE_OTHER:     "other",
+}
+
+func artistMessage(a musicbrainz.Artist) *pb.Artist {
+	out := &pb.Artist{
+		Id:             a.ID,
+		Name:           a.Name,
+		SortName:       a.SortName,
+		Type:           artistType(a.Type),
+		Disambiguation: a.Disambiguation,
+		Country:        a.Country,
+		BeginDate:      partialDate(a.LifeSpan.Begin),
+		EndDate:        partialDate(a.LifeSpan.End),
+		Ended:          a.LifeSpan.Ended,
+		Genres:         genres(a.Genres),
+		Links:          links(a.Relations),
+		Rating:         rating(a.Rating),
+	}
+	if a.Area != nil {
+		out.Area = a.Area.Name
+	}
+	for _, alias := range a.Aliases {
+		if alias.Type != "Search hint" && alias.Name != a.Name && !slices.Contains(out.Aliases, alias.Name) {
+			out.Aliases = append(out.Aliases, alias.Name)
+		}
+	}
+	return out
+}
+
+func artistSummary(a musicbrainz.Artist) *pb.ArtistSummary {
+	return &pb.ArtistSummary{
+		Id:             a.ID,
+		Name:           a.Name,
+		Type:           artistType(a.Type),
+		Disambiguation: a.Disambiguation,
+		Country:        a.Country,
+	}
+}
+
+func releaseMessage(rg musicbrainz.ReleaseGroup) *pb.Release {
+	return &pb.Release{
+		Id:               rg.ID,
+		Title:            rg.Title,
+		ArtistCredits:    artistCredits(rg.ArtistCredit),
+		PrimaryType:      releaseType(rg.PrimaryType),
+		SecondaryTypes:   rg.SecondaryTypes,
+		FirstReleaseDate: partialDate(rg.FirstReleaseDate),
+		Disambiguation:   rg.Disambiguation,
+		Genres:           genres(rg.Genres),
+		Links:            links(rg.Relations),
+		CoverArtUrl:      coverArtURL(rg.ID),
+		Rating:           rating(rg.Rating),
+	}
+}
+
+func releaseSummary(rg musicbrainz.ReleaseGroup) *pb.ReleaseSummary {
+	return &pb.ReleaseSummary{
+		Id:               rg.ID,
+		Title:            rg.Title,
+		ArtistCredits:    artistCredits(rg.ArtistCredit),
+		PrimaryType:      releaseType(rg.PrimaryType),
+		SecondaryTypes:   rg.SecondaryTypes,
+		FirstReleaseDate: partialDate(rg.FirstReleaseDate),
+		CoverArtUrl:      coverArtURL(rg.ID),
+	}
+}
+
+func editionMessage(r musicbrainz.Release) *pb.Edition {
+	out := &pb.Edition{
+		Id:      r.ID,
+		Title:   r.Title,
+		Date:    partialDate(r.Date),
+		Country: r.Country,
+		Barcode: r.Barcode,
+	}
+	for _, info := range r.LabelInfo {
+		label := &pb.Label{CatalogNumber: info.CatalogNumber}
+		if info.Label != nil {
+			label.Id, label.Name = info.Label.ID, info.Label.Name
+		}
+		out.Labels = append(out.Labels, label)
+	}
+	for _, m := range r.Media {
+		medium := &pb.Medium{Position: m.Position, Format: m.Format, Title: m.Title}
+		for _, t := range m.Tracks {
+			track := &pb.Track{
+				Position:      t.Position,
+				Number:        t.Number,
+				Title:         t.Title,
+				RecordingId:   t.Recording.ID,
+				ArtistCredits: artistCredits(t.ArtistCredit),
+			}
+			if t.Length > 0 {
+				track.Duration = durationpb.New(time.Duration(t.Length) * time.Millisecond)
+			}
+			medium.Tracks = append(medium.Tracks, track)
+		}
+		out.Media = append(out.Media, medium)
+	}
+	return out
+}
+
+func artistCredits(credits []musicbrainz.ArtistCredit) []*pb.ArtistCredit {
+	var out []*pb.ArtistCredit
+	for _, c := range credits {
+		out = append(out, &pb.ArtistCredit{ArtistId: c.Artist.ID, Name: c.Name, JoinPhrase: c.JoinPhrase})
+	}
+	return out
+}
+
+func genres(source []musicbrainz.Genre) []*pb.Genre {
+	var out []*pb.Genre
+	for _, g := range source {
+		out = append(out, &pb.Genre{Name: g.Name, Votes: g.Count})
+	}
+	slices.SortFunc(out, func(a, b *pb.Genre) int {
+		return cmp.Or(cmp.Compare(b.Votes, a.Votes), cmp.Compare(a.Name, b.Name))
+	})
+	return out
+}
+
+func links(relations []musicbrainz.Relation) []*pb.Link {
+	var out []*pb.Link
+	for _, r := range relations {
+		if r.URL.Resource != "" {
+			out = append(out, &pb.Link{Type: r.Type, Url: r.URL.Resource})
+		}
+	}
+	return out
+}
+
+func rating(r musicbrainz.Rating) *pb.Rating {
+	if r.Value == nil {
+		return nil
+	}
+	return &pb.Rating{Value: *r.Value, Votes: r.Votes}
+}
+
+func wikidataID(relations []musicbrainz.Relation) string {
+	for _, r := range relations {
+		if r.Type == "wikidata" {
+			return r.URL.Resource[strings.LastIndex(r.URL.Resource, "/")+1:]
+		}
+	}
+	return ""
+}
+
+func coverArtURL(id string) string {
+	return "https://coverartarchive.org/release-group/" + id + "/front-500"
+}
+
+func artistType(name string) pb.ArtistType {
+	return pb.ArtistType(pb.ArtistType_value["ARTIST_TYPE_"+strings.ToUpper(name)])
+}
+
+func releaseType(name string) pb.ReleaseType {
+	return pb.ReleaseType(pb.ReleaseType_value["RELEASE_TYPE_"+strings.ToUpper(name)])
+}
+
+func partialDate(value string) *date.Date {
+	var parts [3]int32
+	for i, text := range strings.SplitN(value, "-", 3) {
+		n, err := strconv.ParseInt(text, 10, 32)
+		if err != nil {
+			break
+		}
+		parts[i] = int32(n)
+	}
+	if parts[0] == 0 {
+		return nil
+	}
+	return &date.Date{Year: parts[0], Month: parts[1], Day: parts[2]}
+}
+
+func sortableDate(value string) string {
+	const unknown = "9999-99-99"
+	return value + unknown[min(len(value), len(unknown)):]
+}
+
+func trueFirst(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
+		return -1
+	default:
+		return 1
+	}
+}

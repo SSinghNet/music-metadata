@@ -1,73 +1,164 @@
 package musicbrainz
 
 import (
-	"encoding/json"
-	"fmt"
-	"io"
-	"log"
-	"net/http"
+	"context"
 	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/SSinghNet/music-metadata/internal/httpx"
 )
 
-func urlBuilder(endpoint string, query string) string {
-	escapedQuery := url.QueryEscape(query)
-	const baseUrl = "https://musicbrainz.org/ws/2"
+const (
+	DefaultBaseURL    = "https://musicbrainz.org/ws/2"
+	LookupReleasesCap = 25
+	MaxPageSize       = 100
+)
 
-	return fmt.Sprintf("%s/%s/?query=%s&fmt=json", baseUrl, endpoint, escapedQuery)
+type Client struct {
+	baseURL string
+	http    *httpx.Client
 }
 
-func callEndpoint[T any](endpoint string, query string, _ T) (T, error) {
-	resp, err := http.Get(urlBuilder(endpoint, query))
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-
-	var structRes T
-	err = json.Unmarshal(bodyBytes, &structRes)
-	if err != nil {
-		var zero T
-		return zero, err
-	}
-
-	return structRes, err
+func New(baseURL, userAgent string) *Client {
+	return NewWithHTTP(baseURL, httpx.New(httpx.Options{
+		UserAgent: userAgent,
+		Interval:  time.Second,
+		Timeout:   15 * time.Second,
+		Attempts:  10,
+		Backoff:   time.Second,
+	}))
 }
 
-func MBSearchForRelease(query string) []MBRelease {
-	endpoint := "release-group"
-	var returnType MBReleaseGroupSearchResponse
-
-	structRes, err := callEndpoint(endpoint, query, returnType)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	return structRes.Releases
+func NewWithHTTP(baseURL string, client *httpx.Client) *Client {
+	return &Client{baseURL: baseURL, http: client}
 }
 
-func MBSearchForArtist(query string) []MBArtist {
-	endpoint := "artist"
-	resp, err := http.Get(urlBuilder(endpoint, query))
-	if err != nil {
-		log.Fatal(err)
+func (c *Client) SearchArtists(ctx context.Context, text string, limit, offset int) (Page[Artist], error) {
+	var out struct {
+		Count   int      `json:"count"`
+		Artists []Artist `json:"artists"`
 	}
+	err := c.search(ctx, "artist", Escape(text), limit, offset, &out)
+	return Page[Artist]{Items: out.Artists, Total: out.Count}, err
+}
 
-	bodyBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		log.Fatal(err)
+func (c *Client) SearchReleaseGroups(ctx context.Context, text string, limit, offset int) (Page[ReleaseGroup], error) {
+	return c.searchReleaseGroups(ctx, Escape(text), limit, offset)
+}
+
+func (c *Client) FindReleaseGroups(ctx context.Context, title string, artists []string) ([]ReleaseGroup, error) {
+	query := "releasegroup:(" + Escape(title) + ") AND " + artistClause(artists, "artist", "creditname")
+	page, err := c.searchReleaseGroups(ctx, query, MaxPageSize, 0)
+	return page.Items, err
+}
+
+func (c *Client) FindReleaseGroupsByID(ctx context.Context, ids []string) ([]ReleaseGroup, error) {
+	page, err := c.searchReleaseGroups(ctx, "rgid:("+strings.Join(ids, " OR ")+")", len(ids), 0)
+	return page.Items, err
+}
+
+func (c *Client) FindRecordings(ctx context.Context, title string, artists []string) ([]Recording, error) {
+	var out struct {
+		Recordings []Recording `json:"recordings"`
 	}
+	query := "recording:(" + Escape(title) + ") AND " + artistClause(artists, "artist", "creditname") +
+		" AND status:official AND NOT secondarytype:live"
+	err := c.search(ctx, "recording", query, MaxPageSize, 0, &out)
+	return out.Recordings, err
+}
 
-	var structRes MBArtistSearchResponse
-	err = json.Unmarshal(bodyBytes, &structRes)
-	if err != nil {
-		log.Fatal(err)
+func (c *Client) Artist(ctx context.Context, id string) (Artist, error) {
+	var out Artist
+	err := c.get(ctx, "artist/"+url.PathEscape(id), url.Values{"inc": {"aliases genres ratings url-rels"}}, &out)
+	return out, err
+}
+
+func (c *Client) ReleaseGroup(ctx context.Context, id string) (ReleaseGroup, error) {
+	var out ReleaseGroup
+	params := url.Values{"inc": {"artist-credits releases genres ratings url-rels"}}
+	err := c.get(ctx, "release-group/"+url.PathEscape(id), params, &out)
+	return out, err
+}
+
+func (c *Client) OfficialReleases(ctx context.Context, releaseGroupID string) ([]Release, error) {
+	var out struct {
+		Releases []Release `json:"releases"`
 	}
+	err := c.get(ctx, "release", url.Values{
+		"release-group": {releaseGroupID},
+		"status":        {"official"},
+		"limit":         {strconv.Itoa(MaxPageSize)},
+	}, &out)
+	return out.Releases, err
+}
 
-	return structRes.Artists
+func (c *Client) Release(ctx context.Context, id string) (Release, error) {
+	var out Release
+	params := url.Values{"inc": {"artist-credits labels recordings"}}
+	err := c.get(ctx, "release/"+url.PathEscape(id), params, &out)
+	return out, err
+}
+
+func (c *Client) ArtistReleaseGroups(ctx context.Context, artistID string, types []string, limit, offset int) (Page[ReleaseGroup], error) {
+	var out struct {
+		Count         int            `json:"release-group-count"`
+		ReleaseGroups []ReleaseGroup `json:"release-groups"`
+	}
+	params := url.Values{
+		"artist":               {artistID},
+		"inc":                  {"artist-credits"},
+		"release-group-status": {"website-default"},
+		"limit":                {strconv.Itoa(limit)},
+		"offset":               {strconv.Itoa(offset)},
+	}
+	if len(types) > 0 {
+		params.Set("type", strings.Join(types, "|"))
+	}
+	err := c.get(ctx, "release-group", params, &out)
+	return Page[ReleaseGroup]{Items: out.ReleaseGroups, Total: out.Count}, err
+}
+
+func (c *Client) searchReleaseGroups(ctx context.Context, query string, limit, offset int) (Page[ReleaseGroup], error) {
+	var out struct {
+		Count         int            `json:"count"`
+		ReleaseGroups []ReleaseGroup `json:"release-groups"`
+	}
+	err := c.search(ctx, "release-group", query, limit, offset, &out)
+	return Page[ReleaseGroup]{Items: out.ReleaseGroups, Total: out.Count}, err
+}
+
+func (c *Client) search(ctx context.Context, entity, query string, limit, offset int, out any) error {
+	return c.get(ctx, entity, url.Values{
+		"query":  {query},
+		"limit":  {strconv.Itoa(limit)},
+		"offset": {strconv.Itoa(offset)},
+	}, out)
+}
+
+func (c *Client) get(ctx context.Context, path string, params url.Values, out any) error {
+	params.Set("fmt", "json")
+	return c.http.Get(ctx, c.baseURL+"/"+path+"?"+params.Encode(), out)
+}
+
+func artistClause(artists []string, fields ...string) string {
+	var parts []string
+	for _, artist := range artists {
+		for _, field := range fields {
+			parts = append(parts, field+":("+Escape(artist)+")")
+		}
+	}
+	return "(" + strings.Join(parts, " OR ") + ")"
+}
+
+func Escape(text string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(text) {
+		if strings.ContainsRune(`+-&|!(){}[]^"~*?:\/`, r) {
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }

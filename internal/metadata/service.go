@@ -1,0 +1,318 @@
+package metadata
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/SSinghNet/music-metadata/internal/httpx"
+	"github.com/SSinghNet/music-metadata/internal/musicbrainz"
+)
+
+const (
+	defaultPageSize = 25
+	lookupTimeout   = 30 * time.Second
+	extraTimeout    = 8 * time.Second
+)
+
+var (
+	ErrInvalid = errors.New("invalid request")
+	mbidFormat = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+)
+
+type Catalog interface {
+	SearchArtists(ctx context.Context, text string, limit, offset int) (musicbrainz.Page[musicbrainz.Artist], error)
+	SearchReleaseGroups(ctx context.Context, text string, limit, offset int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error)
+	FindReleaseGroups(ctx context.Context, title string, artists []string) ([]musicbrainz.ReleaseGroup, error)
+	FindReleaseGroupsByID(ctx context.Context, ids []string) ([]musicbrainz.ReleaseGroup, error)
+	FindRecordings(ctx context.Context, title string, artists []string) ([]musicbrainz.Recording, error)
+	Artist(ctx context.Context, id string) (musicbrainz.Artist, error)
+	ReleaseGroup(ctx context.Context, id string) (musicbrainz.ReleaseGroup, error)
+	OfficialReleases(ctx context.Context, releaseGroupID string) ([]musicbrainz.Release, error)
+	Release(ctx context.Context, id string) (musicbrainz.Release, error)
+	ArtistReleaseGroups(ctx context.Context, artistID string, types []string, limit, offset int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error)
+}
+
+type Subject struct {
+	ID         string
+	WikidataID string
+}
+
+type Extra interface {
+	Source() pb.Source
+	Artist(ctx context.Context, subject Subject) (*pb.Artist, error)
+	Release(ctx context.Context, subject Subject) (*pb.Release, error)
+}
+
+type Service struct {
+	catalog  Catalog
+	extras   []Extra
+	inFlight singleflight.Group
+}
+
+func NewService(catalog Catalog, extras ...Extra) *Service {
+	return &Service{catalog: catalog, extras: extras}
+}
+
+func (s *Service) Search(ctx context.Context, req *pb.SearchRequest) (*pb.SearchResponse, error) {
+	if strings.TrimSpace(req.GetQuery()) == "" {
+		return nil, invalid("query is required")
+	}
+	limit, offset, err := paging(req.GetPageSize(), req.GetPageToken())
+	if err != nil {
+		return nil, err
+	}
+	wantArtists, wantReleases := len(req.GetTypes()) == 0, len(req.GetTypes()) == 0
+	for _, t := range req.GetTypes() {
+		switch t {
+		case pb.EntityType_ENTITY_TYPE_ARTIST:
+			wantArtists = true
+		case pb.EntityType_ENTITY_TYPE_RELEASE:
+			wantReleases = true
+		default:
+			return nil, invalid("unknown entity type %v", t)
+		}
+	}
+
+	resp := &pb.SearchResponse{}
+	if wantArtists {
+		page, err := s.catalog.SearchArtists(ctx, req.GetQuery(), limit, offset)
+		if err != nil {
+			return nil, err
+		}
+		resp.TotalArtists = int32(page.Total)
+		for _, a := range page.Items {
+			resp.Artists = append(resp.Artists, artistSummary(a))
+		}
+	}
+	if wantReleases {
+		page, err := s.catalog.SearchReleaseGroups(ctx, req.GetQuery(), limit, offset)
+		if err != nil {
+			return nil, err
+		}
+		resp.TotalReleases = int32(page.Total)
+		for _, rg := range page.Items {
+			resp.Releases = append(resp.Releases, releaseSummary(rg))
+		}
+	}
+	resp.NextPageToken = nextPageToken(limit, offset, int(max(resp.TotalArtists, resp.TotalReleases)))
+	return resp, nil
+}
+
+func (s *Service) ListArtistReleases(ctx context.Context, req *pb.ListArtistReleasesRequest) (*pb.ListArtistReleasesResponse, error) {
+	id, err := parseID(req.GetArtistId())
+	if err != nil {
+		return nil, err
+	}
+	limit, offset, err := paging(req.GetPageSize(), req.GetPageToken())
+	if err != nil {
+		return nil, err
+	}
+	var types []string
+	for _, t := range req.GetTypes() {
+		name, ok := releaseTypeNames[t]
+		if !ok {
+			return nil, invalid("unknown release type %v", t)
+		}
+		types = append(types, name)
+	}
+
+	page, err := s.catalog.ArtistReleaseGroups(ctx, id, types, limit, offset)
+	if err != nil {
+		return nil, err
+	}
+	resp := &pb.ListArtistReleasesResponse{
+		TotalReleases: int32(page.Total),
+		NextPageToken: nextPageToken(limit, offset, page.Total),
+	}
+	for _, rg := range page.Items {
+		resp.Releases = append(resp.Releases, releaseSummary(rg))
+	}
+	return resp, nil
+}
+
+func (s *Service) GetArtist(ctx context.Context, rawID string) (*pb.Artist, error) {
+	id, err := parseID(rawID)
+	if err != nil {
+		return nil, err
+	}
+	return share(ctx, &s.inFlight, "artist/"+id, func(ctx context.Context) (*pb.Artist, error) {
+		source, err := s.catalog.Artist(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		artist := artistMessage(source)
+		subject := Subject{ID: source.ID, WikidataID: wikidataID(source.Relations)}
+		artist.UnavailableSources = collect(ctx, s.extras, artist, func(ctx context.Context, e Extra) (*pb.Artist, error) {
+			return e.Artist(ctx, subject)
+		})
+		return artist, nil
+	})
+}
+
+func (s *Service) GetRelease(ctx context.Context, rawID string) (*pb.Release, error) {
+	id, err := parseID(rawID)
+	if err != nil {
+		return nil, err
+	}
+	return share(ctx, &s.inFlight, "release/"+id, func(ctx context.Context) (*pb.Release, error) {
+		source, err := s.catalog.ReleaseGroup(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		release := releaseMessage(source)
+		subject := Subject{ID: source.ID, WikidataID: wikidataID(source.Relations)}
+
+		var edition *pb.Edition
+		group, groupCtx := errgroup.WithContext(ctx)
+		group.Go(func() error {
+			var err error
+			edition, err = s.edition(groupCtx, source)
+			return err
+		})
+		var unavailable []pb.Source
+		group.Go(func() error {
+			unavailable = collect(groupCtx, s.extras, release, func(ctx context.Context, e Extra) (*pb.Release, error) {
+				return e.Release(ctx, subject)
+			})
+			return nil
+		})
+		if err := group.Wait(); err != nil {
+			return nil, err
+		}
+		release.Edition = edition
+		release.UnavailableSources = unavailable
+		return release, nil
+	})
+}
+
+func (s *Service) edition(ctx context.Context, rg musicbrainz.ReleaseGroup) (*pb.Edition, error) {
+	releases := rg.Releases
+	if len(releases) >= musicbrainz.LookupReleasesCap {
+		official, err := s.catalog.OfficialReleases(ctx, rg.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(official) > 0 {
+			releases = official
+		}
+	}
+	if len(releases) == 0 {
+		return nil, nil
+	}
+	release, err := s.catalog.Release(ctx, representative(releases).ID)
+	if errors.Is(err, httpx.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return editionMessage(release), nil
+}
+
+func representative(releases []musicbrainz.Release) musicbrainz.Release {
+	return slices.MinFunc(releases, func(a, b musicbrainz.Release) int {
+		return cmp.Or(
+			trueFirst(a.Status == "Official", b.Status == "Official"),
+			cmp.Compare(sortableDate(a.Date), sortableDate(b.Date)),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
+}
+
+func collect[T proto.Message](ctx context.Context, extras []Extra, into T, fetch func(context.Context, Extra) (T, error)) []pb.Source {
+	ctx, cancel := context.WithTimeout(ctx, extraTimeout)
+	defer cancel()
+
+	partials := make([]T, len(extras))
+	errs := make([]error, len(extras))
+	var group errgroup.Group
+	for i, extra := range extras {
+		group.Go(func() error {
+			partials[i], errs[i] = fetch(ctx, extra)
+			return nil
+		})
+	}
+	group.Wait()
+
+	var unavailable []pb.Source
+	for i, extra := range extras {
+		if partials[i].ProtoReflect().IsValid() {
+			proto.Merge(into, partials[i])
+		}
+		if errs[i] != nil {
+			log.Printf("%v: %v", extra.Source(), errs[i])
+			unavailable = append(unavailable, extra.Source())
+		}
+	}
+	return unavailable
+}
+
+func share[T any](ctx context.Context, group *singleflight.Group, key string, fetch func(context.Context) (T, error)) (T, error) {
+	results := group.DoChan(key, func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lookupTimeout)
+		defer cancel()
+		return fetch(ctx)
+	})
+	var zero T
+	select {
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	case result := <-results:
+		if result.Err != nil {
+			return zero, result.Err
+		}
+		return result.Val.(T), nil
+	}
+}
+
+func parseID(raw string) (string, error) {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	if !mbidFormat.MatchString(id) {
+		return "", invalid("id must be a MusicBrainz ID")
+	}
+	return id, nil
+}
+
+func paging(pageSize int32, token string) (limit, offset int, err error) {
+	if pageSize < 0 {
+		return 0, 0, invalid("page_size must not be negative")
+	}
+	limit = min(cmp.Or(int(pageSize), defaultPageSize), musicbrainz.MaxPageSize)
+	if token == "" {
+		return limit, 0, nil
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(token)
+	if err != nil {
+		return 0, 0, invalid("page_token is not valid")
+	}
+	offset, err = strconv.Atoi(string(raw))
+	if err != nil || offset < 0 {
+		return 0, 0, invalid("page_token is not valid")
+	}
+	return limit, offset, nil
+}
+
+func nextPageToken(limit, offset, total int) string {
+	if offset+limit >= total {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(offset + limit)))
+}
+
+func invalid(format string, args ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{ErrInvalid}, args...)...)
+}

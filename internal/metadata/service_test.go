@@ -1,0 +1,250 @@
+package metadata
+
+import (
+	"context"
+	"errors"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+
+	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
+
+	"github.com/SSinghNet/music-metadata/internal/httpx"
+	"github.com/SSinghNet/music-metadata/internal/musicbrainz"
+)
+
+const (
+	artistID  = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
+	releaseID = "b1392450-e666-3926-a536-22c65f834433"
+)
+
+type fakeCatalog struct {
+	Catalog
+	artists      musicbrainz.Page[musicbrainz.Artist]
+	groups       musicbrainz.Page[musicbrainz.ReleaseGroup]
+	recordings   []musicbrainz.Recording
+	group        musicbrainz.ReleaseGroup
+	official     []musicbrainz.Release
+	err          error
+	block        chan struct{}
+	groupLookups atomic.Int32
+	browsed      bool
+	types        []string
+	offset       int
+}
+
+func (f *fakeCatalog) SearchArtists(_ context.Context, _ string, _, offset int) (musicbrainz.Page[musicbrainz.Artist], error) {
+	f.offset = offset
+	return f.artists, f.err
+}
+
+func (f *fakeCatalog) SearchReleaseGroups(context.Context, string, int, int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error) {
+	return f.groups, f.err
+}
+
+func (f *fakeCatalog) FindReleaseGroups(context.Context, string, []string) ([]musicbrainz.ReleaseGroup, error) {
+	return f.groups.Items, f.err
+}
+
+func (f *fakeCatalog) FindReleaseGroupsByID(context.Context, []string) ([]musicbrainz.ReleaseGroup, error) {
+	return f.groups.Items, f.err
+}
+
+func (f *fakeCatalog) FindRecordings(context.Context, string, []string) ([]musicbrainz.Recording, error) {
+	return f.recordings, f.err
+}
+
+func (f *fakeCatalog) Artist(_ context.Context, id string) (musicbrainz.Artist, error) {
+	return musicbrainz.Artist{ID: id, Name: "Radiohead"}, f.err
+}
+
+func (f *fakeCatalog) ReleaseGroup(context.Context, string) (musicbrainz.ReleaseGroup, error) {
+	f.groupLookups.Add(1)
+	if f.block != nil {
+		<-f.block
+	}
+	return f.group, f.err
+}
+
+func (f *fakeCatalog) OfficialReleases(context.Context, string) ([]musicbrainz.Release, error) {
+	f.browsed = true
+	return f.official, nil
+}
+
+func (f *fakeCatalog) Release(_ context.Context, id string) (musicbrainz.Release, error) {
+	return musicbrainz.Release{ID: id}, nil
+}
+
+func (f *fakeCatalog) ArtistReleaseGroups(_ context.Context, _ string, types []string, _, _ int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error) {
+	f.types = types
+	return f.groups, f.err
+}
+
+type fakeExtra struct {
+	source pb.Source
+	err    error
+}
+
+func (f fakeExtra) Source() pb.Source { return f.source }
+
+func (f fakeExtra) Artist(context.Context, Subject) (*pb.Artist, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.Artist{ListeningStats: &pb.ListeningStats{ListenCount: 5}}, nil
+}
+
+func (f fakeExtra) Release(context.Context, Subject) (*pb.Release, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.Release{ListeningStats: &pb.ListeningStats{ListenCount: 5}}, nil
+}
+
+func TestFailedExtraIsReportedAndOthersAreKept(t *testing.T) {
+	s := NewService(&fakeCatalog{},
+		fakeExtra{source: pb.Source_SOURCE_LISTENBRAINZ},
+		fakeExtra{source: pb.Source_SOURCE_WIKIPEDIA, err: errors.New("down")})
+	artist, err := s.GetArtist(context.Background(), artistID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if artist.Name != "Radiohead" || artist.ListeningStats.GetListenCount() != 5 {
+		t.Fatalf("artist = %v", artist)
+	}
+	if len(artist.UnavailableSources) != 1 || artist.UnavailableSources[0] != pb.Source_SOURCE_WIKIPEDIA {
+		t.Fatalf("unavailable = %v", artist.UnavailableSources)
+	}
+}
+
+func TestCatalogFailureFailsTheRequest(t *testing.T) {
+	s := NewService(&fakeCatalog{err: httpx.ErrNotFound})
+	if _, err := s.GetRelease(context.Background(), releaseID); !errors.Is(err, httpx.ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestInvalidIDIsRejected(t *testing.T) {
+	s := NewService(&fakeCatalog{})
+	for _, id := range []string{"", "radiohead", releaseID + "/x", "../artist"} {
+		if _, err := s.GetRelease(context.Background(), id); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%q: err = %v", id, err)
+		}
+	}
+}
+
+func TestEditionIsEarliestOfficialWithStableTie(t *testing.T) {
+	got := representative([]musicbrainz.Release{
+		{ID: "undated", Status: "Official"},
+		{ID: "bootleg", Status: "Bootleg", Date: "1990"},
+		{ID: "year", Status: "Official", Date: "1997"},
+		{ID: "b", Status: "Official", Date: "1997-05-21"},
+		{ID: "a", Status: "Official", Date: "1997-05-21"},
+	})
+	if got.ID != "a" {
+		t.Fatalf("edition = %s", got.ID)
+	}
+}
+
+func TestEditionsAreBrowsedOnlyWhenLookupIsCapped(t *testing.T) {
+	for _, count := range []int{1, musicbrainz.LookupReleasesCap} {
+		catalog := &fakeCatalog{
+			group:    musicbrainz.ReleaseGroup{ID: releaseID, Releases: make([]musicbrainz.Release, count)},
+			official: []musicbrainz.Release{{ID: "browsed", Status: "Official"}},
+		}
+		release, err := NewService(catalog).GetRelease(context.Background(), releaseID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		capped := count == musicbrainz.LookupReleasesCap
+		if catalog.browsed != capped || (release.Edition.Id == "browsed") != capped {
+			t.Errorf("count %d: browsed=%v edition=%s", count, catalog.browsed, release.Edition.Id)
+		}
+	}
+}
+
+func TestReleaseWithoutEditions(t *testing.T) {
+	release, err := NewService(&fakeCatalog{group: musicbrainz.ReleaseGroup{ID: releaseID}}).GetRelease(context.Background(), releaseID)
+	if err != nil || release.Edition != nil {
+		t.Fatalf("release=%v err=%v", release, err)
+	}
+}
+
+func TestConcurrentLookupsShareOneCallAndSurviveACancelledCaller(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog := &fakeCatalog{block: make(chan struct{})}
+		s := NewService(catalog)
+		first, cancel := context.WithCancel(context.Background())
+		firstErr, secondErr := make(chan error, 1), make(chan error, 1)
+		go func() { _, err := s.GetRelease(first, releaseID); firstErr <- err }()
+		synctest.Wait()
+		go func() { _, err := s.GetRelease(context.Background(), releaseID); secondErr <- err }()
+		synctest.Wait()
+		cancel()
+		if err := <-firstErr; !errors.Is(err, context.Canceled) {
+			t.Errorf("first err = %v", err)
+		}
+		close(catalog.block)
+		if err := <-secondErr; err != nil {
+			t.Errorf("second err = %v", err)
+		}
+		if n := catalog.groupLookups.Load(); n != 1 {
+			t.Errorf("lookups = %d", n)
+		}
+	})
+}
+
+func TestSearchPagesUntilBothTypesAreExhausted(t *testing.T) {
+	catalog := &fakeCatalog{
+		artists: musicbrainz.Page[musicbrainz.Artist]{Total: 5, Items: []musicbrainz.Artist{{Name: "Radiohead", Type: "Group"}}},
+		groups:  musicbrainz.Page[musicbrainz.ReleaseGroup]{Total: 15},
+	}
+	s := NewService(catalog)
+	first, err := s.Search(context.Background(), &pb.SearchRequest{Query: "radiohead", PageSize: 10})
+	if err != nil || first.NextPageToken == "" || first.Artists[0].Type != pb.ArtistType_ARTIST_TYPE_GROUP {
+		t.Fatalf("first=%v err=%v", first, err)
+	}
+	second, err := s.Search(context.Background(), &pb.SearchRequest{Query: "radiohead", PageSize: 10, PageToken: first.NextPageToken})
+	if err != nil || second.NextPageToken != "" || catalog.offset != 10 {
+		t.Fatalf("second=%v err=%v offset=%d", second, err, catalog.offset)
+	}
+}
+
+func TestSearchHonoursTypesAndRejectsBadInput(t *testing.T) {
+	catalog := &fakeCatalog{artists: musicbrainz.Page[musicbrainz.Artist]{Total: 5}, groups: musicbrainz.Page[musicbrainz.ReleaseGroup]{Total: 9}}
+	s := NewService(catalog)
+	got, err := s.Search(context.Background(), &pb.SearchRequest{Query: "x", Types: []pb.EntityType{pb.EntityType_ENTITY_TYPE_RELEASE}})
+	if err != nil || got.TotalArtists != 0 || got.TotalReleases != 9 {
+		t.Fatalf("got=%v err=%v", got, err)
+	}
+	for _, req := range []*pb.SearchRequest{
+		{Query: "  "}, {Query: "x", PageSize: -1}, {Query: "x", PageToken: "!"}, {Query: "x", Types: []pb.EntityType{0}},
+	} {
+		if _, err := s.Search(context.Background(), req); !errors.Is(err, ErrInvalid) {
+			t.Errorf("%v: err = %v", req, err)
+		}
+	}
+}
+
+func TestListArtistReleasesPassesTypes(t *testing.T) {
+	catalog := &fakeCatalog{groups: musicbrainz.Page[musicbrainz.ReleaseGroup]{Total: 1}}
+	_, err := NewService(catalog).ListArtistReleases(context.Background(), &pb.ListArtistReleasesRequest{
+		ArtistId: artistID, Types: []pb.ReleaseType{pb.ReleaseType_RELEASE_TYPE_ALBUM, pb.ReleaseType_RELEASE_TYPE_EP}})
+	if err != nil || len(catalog.types) != 2 || catalog.types[1] != "ep" {
+		t.Fatalf("types=%v err=%v", catalog.types, err)
+	}
+}
+
+func TestPartialDate(t *testing.T) {
+	for in, want := range map[string][3]int32{
+		"1997-05-21": {1997, 5, 21}, "1997-05": {1997, 5, 0}, "1997": {1997, 0, 0}, "1997-??-21": {1997, 0, 0},
+	} {
+		got := partialDate(in)
+		if [3]int32{got.GetYear(), got.GetMonth(), got.GetDay()} != want {
+			t.Errorf("partialDate(%q) = %v", in, got)
+		}
+	}
+	if partialDate("") != nil || partialDate("????-05") != nil {
+		t.Error("unknown year must be nil")
+	}
+}
