@@ -9,16 +9,6 @@ import (
 	"net/url"
 )
 
-// func (res AlbumSearchResponse) String() (string) {
-// 	output := ""
-// 	output += fmt.Sprintf("Count: %d, Offset: %d\n", res.Count, res.Offset)
-// 	for _, r := range res.Releases {
-// 		output += fmt.Sprintf("Id: %s, Title: %s \n", r.Id, r.Title)
-// 	}
-
-// 	return output;
-// }
-
 func urlBuilder(endpoint string, query string) string {
 	escapedQuery := url.QueryEscape(query)
 	const baseUrl = "https://musicbrainz.org/ws/2"
