@@ -12,7 +12,11 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 
 - Confidence is title similarity times artist similarity, from edit distance on normalized text. A match needs 0.8.
 - Titles with different numbers score at most 0.5, so "Vol. 1" does not match "Vol. 2".
-- Suffixes such as "(Deluxe Edition)" and "(feat. X)" are ignored at a small cost.
+- Edition words at the end of a title, "(feat. X)", and the articles "a" and "the" are ignored at a small cost. Ignored edition words are reported, as described in ADR 5.
+- "Self-titled" and "s/t" are read as the artist's name.
+- "OST" and "Original Motion Picture Soundtrack" are read as "soundtrack". A score stays different from a soundtrack.
+- A credited artist before a colon at the start of a title is ignored at a small cost.
+- Any other bracketed text in a scraped title is ignored, for a score of 0.85, only if the release is within 14 days of `reference_date` and the text does not name another version, such as remixes, live or a volume.
 - Artists are compared one by one and as one joined string, because scraped names can be split or joined wrongly.
 - A single scores lower when an album was requested.
 - Equal albums are ordered by fewest secondary types, then distance from `reference_date`.
@@ -29,4 +33,4 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 - A live track released only on a live album is not matched.
 - Without `reference_date`, releases with the same title and artist cannot be told apart, and longer titles are not accepted.
 - An unmatched release costs extra requests for the artist lookup.
-- The rules came from one scrape of 243 releases on 2026-12-20. The weights and threshold were chosen by judgement.
+- The rules came from 870 releases scraped on 2026-12-20. The weights and threshold were chosen by judgement.

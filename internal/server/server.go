@@ -26,7 +26,7 @@ const defaultDeadline = 30 * time.Second
 type Service interface {
 	Search(context.Context, *pb.SearchRequest) (*pb.SearchResponse, error)
 	GetArtist(ctx context.Context, id string) (*pb.Artist, error)
-	GetRelease(ctx context.Context, id string) (*pb.Release, error)
+	GetRelease(ctx context.Context, id, editionID string) (*pb.Release, error)
 	ListArtistReleases(context.Context, *pb.ListArtistReleasesRequest) (*pb.ListArtistReleasesResponse, error)
 	MatchRelease(context.Context, *pb.MatchReleaseRequest) (*pb.MatchReleaseResponse, error)
 }
@@ -68,7 +68,7 @@ func (h *handler) GetArtist(ctx context.Context, req *pb.GetArtistRequest) (*pb.
 }
 
 func (h *handler) GetRelease(ctx context.Context, req *pb.GetReleaseRequest) (*pb.GetReleaseResponse, error) {
-	release, err := h.service.GetRelease(ctx, req.GetId())
+	release, err := h.service.GetRelease(ctx, req.GetId(), req.GetEditionId())
 	if err != nil {
 		return nil, err
 	}

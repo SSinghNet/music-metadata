@@ -88,11 +88,12 @@ func releaseSummary(rg musicbrainz.ReleaseGroup) *pb.ReleaseSummary {
 
 func editionMessage(r musicbrainz.Release) *pb.Edition {
 	out := &pb.Edition{
-		Id:      r.ID,
-		Title:   r.Title,
-		Date:    partialDate(r.Date),
-		Country: r.Country,
-		Barcode: r.Barcode,
+		Id:             r.ID,
+		Title:          r.Title,
+		Date:           partialDate(r.Date),
+		Country:        r.Country,
+		Barcode:        r.Barcode,
+		Disambiguation: r.Disambiguation,
 	}
 	for _, info := range r.LabelInfo {
 		label := &pb.Label{CatalogNumber: info.CatalogNumber}

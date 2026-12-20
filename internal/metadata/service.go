@@ -39,6 +39,7 @@ type Catalog interface {
 	FindArtists(ctx context.Context, name string) ([]musicbrainz.Artist, error)
 	FindReleaseGroups(ctx context.Context, title string, artists musicbrainz.ArtistFilter) ([]musicbrainz.ReleaseGroup, error)
 	FindReleaseGroupsByID(ctx context.Context, ids []string) ([]musicbrainz.ReleaseGroup, error)
+	FindEditions(ctx context.Context, releaseGroupID, note string) ([]musicbrainz.Release, error)
 	FindRecordings(ctx context.Context, title string, artists musicbrainz.ArtistFilter) ([]musicbrainz.Recording, error)
 	Artist(ctx context.Context, id string) (musicbrainz.Artist, error)
 	ReleaseGroup(ctx context.Context, id string) (musicbrainz.ReleaseGroup, error)
@@ -164,12 +165,18 @@ func (s *Service) GetArtist(ctx context.Context, rawID string) (*pb.Artist, erro
 	})
 }
 
-func (s *Service) GetRelease(ctx context.Context, rawID string) (*pb.Release, error) {
+func (s *Service) GetRelease(ctx context.Context, rawID, rawEditionID string) (*pb.Release, error) {
 	id, err := parseID(rawID)
 	if err != nil {
 		return nil, err
 	}
-	return share(ctx, &s.inFlight, "release/"+id, func(ctx context.Context) (*pb.Release, error) {
+	var editionID string
+	if rawEditionID != "" {
+		if editionID, err = parseID(rawEditionID); err != nil {
+			return nil, err
+		}
+	}
+	return share(ctx, &s.inFlight, "release/"+id+"/"+editionID, func(ctx context.Context) (*pb.Release, error) {
 		source, err := s.catalog.ReleaseGroup(ctx, id)
 		if err != nil {
 			return nil, err
@@ -181,7 +188,7 @@ func (s *Service) GetRelease(ctx context.Context, rawID string) (*pb.Release, er
 		group, groupCtx := errgroup.WithContext(ctx)
 		group.Go(func() error {
 			var err error
-			edition, err = s.edition(groupCtx, source)
+			edition, err = s.edition(groupCtx, source, editionID)
 			return err
 		})
 		var unavailable []pb.Source
@@ -200,7 +207,17 @@ func (s *Service) GetRelease(ctx context.Context, rawID string) (*pb.Release, er
 	})
 }
 
-func (s *Service) edition(ctx context.Context, rg musicbrainz.ReleaseGroup) (*pb.Edition, error) {
+func (s *Service) edition(ctx context.Context, rg musicbrainz.ReleaseGroup, editionID string) (*pb.Edition, error) {
+	if editionID != "" {
+		release, err := s.catalog.Release(ctx, editionID)
+		if err != nil {
+			return nil, err
+		}
+		if release.ReleaseGroup.ID != rg.ID {
+			return nil, invalid("edition %s does not belong to release %s", editionID, rg.ID)
+		}
+		return editionMessage(release), nil
+	}
 	releases := rg.Releases
 	if len(releases) >= musicbrainz.LookupReleasesCap {
 		official, err := s.catalog.OfficialReleases(ctx, rg.ID)

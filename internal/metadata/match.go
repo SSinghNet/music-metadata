@@ -26,16 +26,25 @@ const (
 	sameArtistThreshold = 0.9
 	minExtendedLength   = 3
 	closeDateRange      = 90 * 24 * time.Hour
+	sameReleaseRange    = 14 * 24 * time.Hour
 	variousArtists      = "Various Artists"
 )
 
 var (
-	bracketed  = regexp.MustCompile(`(?i)\s*[(\[][^)\]]*\b(feat|ft|featuring|with|deluxe|remaster|remastered|expanded|anniversary|edition|explicit|bonus|ep)\b[^)\]]*[)\]]`)
-	trailing   = regexp.MustCompile(`(?i)\s+(ep|(feat\.?|ft\.?|featuring)\s.*)$`)
-	anyBracket = regexp.MustCompile(`\s*[(\[][^)\]]*[)\]]`)
-	various    = regexp.MustCompile(`(?i)^(v\s*[/.]\s*a\.?|va|various(\s+artists?)?)$`)
-	variants   = []string{"Live", "Remix", "DJ-mix", "Demo"}
-	connectors = map[string]bool{"and": true, "feat": true, "ft": true, "featuring": true, "with": true, "x": true}
+	bracketed   = regexp.MustCompile(`(?i)\s*[(\[][^)\]]*\b(feat|ft|featuring|with|deluxe|remaster|remastered|expanded|anniversary|edition|explicit|bonus|ep)\b[^)\]]*[)\]]`)
+	trailing    = regexp.MustCompile(`(?i)\s+(ep|((super|digital)\s+)?deluxe(\s+(edition|version))?|(\d+(st|nd|rd|th)?[\s-]+(years?\s+)?)?anniversary(\s+deluxe)?(\s+(edition|version))?|(expanded|special|remastered)\s+edition|(feat\.?|ft\.?|featuring)\s.*)$`)
+	selfTitled  = regexp.MustCompile(`(?i)^(self[\s-]?titled|s\s*/\s*t)(\s*[(\[].*)?$`)
+	soundtrack  = regexp.MustCompile(`(?i)\b((original|official|motion|picture|film|movie|series|television|tv|video|game)\s+)*(soundtrack|ost)\b`)
+	score       = regexp.MustCompile(`(?i)\b((original|official|motion|picture|film|movie|series|television|tv|video|game)\s+)+score\b`)
+	versioned   = regexp.MustCompile(`(?i)[(\[][^)\]]*(\d|\b(live|remix\w*|mix\w*|flips?|rework\w*|demos?|instrumentals?|acoustic|unplugged|session|sped|slowed|chopped|dub|versions?|covers?|vol|volume|pt|part|disc|side|act|[ivx]+)\b)[^)\]]*[)\]]`)
+	anyBracket  = regexp.MustCompile(`\s*[(\[][^)\]]*[)\]]`)
+	various     = regexp.MustCompile(`(?i)^(v\s*[/.]\s*a\.?|va|various(\s+artists?)?)$`)
+	otherNotes  = regexp.MustCompile(`(?i)^(ep|explicit|((feat|ft)\.?|featuring|with)\s.*)$`)
+	editionNote = regexp.MustCompile(`(?i)\b(deluxe|remaster|remastered|expanded|anniversary|edition|bonus)\b`)
+	genericNote = map[string]bool{"a": true, "an": true, "the": true, "edition": true, "version": true}
+	variants    = []string{"Live", "Remix", "DJ-mix", "Demo"}
+	connectors  = map[string]bool{"and": true, "feat": true, "ft": true, "featuring": true, "with": true, "x": true}
+	articles    = map[string]bool{"a": true, "an": true, "the": true}
 )
 
 type candidate struct {
@@ -52,6 +61,7 @@ type wantedArtist struct {
 
 type wantedRelease struct {
 	title     string
+	selfTitle string
 	artists   []wantedArtist
 	reference *date.Date
 }
@@ -68,6 +78,9 @@ func (s *Service) MatchRelease(ctx context.Context, req *pb.MatchReleaseRequest)
 	}
 	if wanted.title == "" || len(wanted.artists) == 0 {
 		return nil, invalid("title and at least one artist are required")
+	}
+	if groups := selfTitled.FindStringSubmatch(wanted.title); groups != nil {
+		wanted.selfTitle = wanted.artists[0].name + groups[2]
 	}
 
 	var find func(context.Context, wantedRelease) ([]candidate, error)
@@ -115,8 +128,63 @@ func (s *Service) MatchRelease(ctx context.Context, req *pb.MatchReleaseRequest)
 	}
 	if matched(candidates) {
 		resp.Match = resp.Candidates[0]
+		if req.GetKind() == pb.ReleaseKind_RELEASE_KIND_ALBUM {
+			resp.Match.EditionNote = missingNote(wanted.title, resp.Match.Release.Title)
+		}
+	}
+	if note := resp.GetMatch().GetEditionNote(); note != "" {
+		editions, err := s.catalog.FindEditions(ctx, resp.Match.Release.Id, note)
+		if err != nil {
+			return nil, err
+		}
+		resp.Match.EditionId = chooseEdition(editions, note, wanted.reference)
 	}
 	return resp, nil
+}
+
+func missingNote(wanted, found string) string {
+	present := strings.Fields(withoutArticles(found))
+	missing := func(note string) bool {
+		if !strings.ContainsFunc(note, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
+			return false
+		}
+		return slices.ContainsFunc(strings.Fields(withoutArticles(note)), func(w string) bool { return !slices.Contains(present, w) })
+	}
+	for _, bracket := range anyBracket.FindAllString(wanted, -1) {
+		note := strings.Trim(strings.TrimSpace(bracket), "()[]")
+		if !otherNotes.MatchString(note) && !soundtrack.MatchString(note) && missing(note) {
+			return note
+		}
+	}
+	if note := strings.TrimSpace(trailing.FindString(wanted)); editionNote.MatchString(note) && missing(note) {
+		return note
+	}
+	return ""
+}
+
+func chooseEdition(editions []musicbrainz.Release, note string, reference *date.Date) string {
+	required := strings.Fields(withoutWords(note, genericNote))
+	var fitting []musicbrainz.Release
+	extra := func(r musicbrainz.Release) int {
+		return len(strings.Fields(withoutWords(r.Title+" "+r.Disambiguation, genericNote)))
+	}
+	for _, r := range editions {
+		words := strings.Fields(normalize(r.Title + " " + r.Disambiguation))
+		fits := !slices.ContainsFunc(required, func(w string) bool { return !slices.Contains(words, w) })
+		if r.Status == "Official" && fits {
+			fitting = append(fitting, r)
+		}
+	}
+	if len(fitting) == 0 {
+		return ""
+	}
+	return slices.MinFunc(fitting, func(a, b musicbrainz.Release) int {
+		return cmp.Or(
+			cmp.Compare(extra(a), extra(b)),
+			cmp.Compare(distance(a.Date, reference), distance(b.Date, reference)),
+			cmp.Compare(a.ID, b.ID),
+		)
+	}).ID
 }
 
 func matched(candidates []candidate) bool {
@@ -164,20 +232,56 @@ func (w wantedRelease) filter() musicbrainz.ArtistFilter {
 	return filter
 }
 
-func (w wantedRelease) releasedNear(value string) bool {
-	return partialDate(value).GetMonth() != 0 && distance(value, w.reference) <= closeDateRange
+func (w wantedRelease) releasedWithin(value string, limit time.Duration) bool {
+	return partialDate(value).GetMonth() != 0 && distance(value, w.reference) <= limit
+}
+
+func (w wantedRelease) searchTitle() string {
+	if w.selfTitle == "" {
+		return baseTitle(w.title)
+	}
+	return withoutBrackets(w.title) + " " + withoutBrackets(w.selfTitle)
+}
+
+func (w wantedRelease) titleSimilarity(found string, credits []musicbrainz.ArtistCredit) float64 {
+	best := titleSimilarity(w.title, found)
+	if w.selfTitle != "" {
+		best = max(best, titleSimilarity(w.selfTitle, found))
+	}
+	if prefix, rest, ok := strings.Cut(w.title, ":"); ok && credits != nil {
+		credited := slices.ContainsFunc(credits, func(c musicbrainz.ArtistCredit) bool {
+			return normalize(prefix) == normalize(c.Name) || normalize(prefix) == normalize(c.Artist.Name)
+		})
+		if credited {
+			best = max(best, titleSimilarity(rest, found)*decoratedTitleScore)
+		}
+	}
+	return best
+}
+
+func (w wantedRelease) partlyTitled(rg musicbrainz.ReleaseGroup) bool {
+	if isVariant(rg) {
+		return false
+	}
+	title := cmp.Or(w.selfTitle, w.title)
+	if w.releasedWithin(rg.FirstReleaseDate, closeDateRange) && extends(title, rg.Title) {
+		return true
+	}
+	short := withoutBrackets(title)
+	return short != title && !versioned.MatchString(title) &&
+		normalize(short) == normalize(rg.Title) && w.releasedWithin(rg.FirstReleaseDate, sameReleaseRange)
 }
 
 func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]candidate, error) {
-	groups, err := s.catalog.FindReleaseGroups(ctx, baseTitle(wanted.title), wanted.filter())
+	groups, err := s.catalog.FindReleaseGroups(ctx, wanted.searchTitle(), wanted.filter())
 	if err != nil {
 		return nil, err
 	}
 	var out []candidate
 	for _, rg := range groups {
-		near := wanted.releasedNear(rg.FirstReleaseDate)
-		title := titleSimilarity(wanted.title, rg.Title)
-		extended := title < extendedNameScore && near && !isVariant(rg) && extends(wanted.title, rg.Title)
+		near := wanted.releasedWithin(rg.FirstReleaseDate, closeDateRange)
+		title := wanted.titleSimilarity(rg.Title, rg.ArtistCredit)
+		extended := title < extendedNameScore && wanted.partlyTitled(rg)
 		if extended {
 			title = extendedNameScore
 		}
@@ -199,20 +303,20 @@ func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]
 }
 
 func (s *Service) trackCandidates(ctx context.Context, wanted wantedRelease) ([]candidate, error) {
-	recordings, err := s.catalog.FindRecordings(ctx, baseTitle(wanted.title), wanted.filter())
+	recordings, err := s.catalog.FindRecordings(ctx, wanted.searchTitle(), wanted.filter())
 	if err != nil {
 		return nil, err
 	}
 	var all []candidate
 	for _, recording := range recordings {
-		title := titleSimilarity(wanted.title, recording.Title)
+		title := wanted.titleSimilarity(recording.Title, nil)
 		for _, release := range recording.Releases {
 			if release.Status != "Official" || release.ReleaseGroup.ID == "" {
 				continue
 			}
 			group := release.ReleaseGroup
 			group.FirstReleaseDate = release.Date
-			artist := artistSimilarity(wanted.artists, recording.ArtistCredit, wanted.releasedNear(release.Date))
+			artist := artistSimilarity(wanted.artists, recording.ArtistCredit, wanted.releasedWithin(release.Date, closeDateRange))
 			all = append(all, candidate{group: group, recordingID: recording.ID, confidence: title * artist})
 		}
 	}
@@ -281,9 +385,16 @@ func midpoint(d *date.Date) time.Time {
 }
 
 func titleSimilarity(wanted, found string) float64 {
-	full := similarity(normalize(wanted), normalize(found))
-	base := similarity(normalize(baseTitle(wanted)), normalize(baseTitle(found)))
-	return max(full, base*decoratedTitleScore)
+	wanted, found = plainSoundtrack(wanted), plainSoundtrack(found)
+	return max(
+		similarity(normalize(wanted), normalize(found)),
+		similarity(normalize(baseTitle(wanted)), normalize(baseTitle(found)))*decoratedTitleScore,
+		similarity(withoutArticles(wanted), withoutArticles(found))*decoratedTitleScore,
+	)
+}
+
+func plainSoundtrack(title string) string {
+	return score.ReplaceAllString(soundtrack.ReplaceAllString(title, "soundtrack"), "score")
 }
 
 func artistSimilarity(wanted []wantedArtist, credits []musicbrainz.ArtistCredit, near bool) float64 {
@@ -356,9 +467,17 @@ func normalize(text string) string {
 	return cmp.Or(strings.Join(strings.Fields(b.String()), " "), strings.ToLower(strings.TrimSpace(text)))
 }
 
-func withoutConnectors(text string) string {
+func withoutConnectors(text string) string { return withoutWords(text, connectors) }
+
+func withoutArticles(text string) string { return withoutWords(text, articles) }
+
+func withoutWords(text string, ignored map[string]bool) string {
 	words := strings.Fields(normalize(text))
-	return strings.Join(slices.DeleteFunc(words, func(w string) bool { return connectors[w] }), " ")
+	kept := slices.DeleteFunc(slices.Clone(words), func(w string) bool { return ignored[w] })
+	if len(kept) == 0 {
+		kept = words
+	}
+	return strings.Join(kept, " ")
 }
 
 func similarity(a, b string) float64 {

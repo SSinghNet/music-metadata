@@ -39,6 +39,7 @@ go run ./cmd/musicmetadata -query "Radiohead"
 - IDs are MusicBrainz IDs. A merged ID still works, but the response carries the current one, so store the ID from the response.
 - An empty `match` is normal for new music. The release may not be in MusicBrainz yet, so try again later.
 - Set `reference_date` on every match. It tells apart releases with the same title, such as Weezer's self-titled albums, and lets a shortened title match its full one.
+- If a match has an `edition_note`, such as "Deluxe Edition", the scraped title named a specific edition. Pass its `edition_id` to `GET /v1/releases/{id}?edition_id=` to get that edition's tracks. If `edition_id` is empty, MusicBrainz does not list that edition, and the tracks would be the original's.
 - `match` is also empty when two releases fit equally well. Both are in `candidates`.
 - `unavailable_sources` lists optional sources that failed. Fetch again later to fill the gaps.
 - `cover_art_url` is not checked and can return 404.

@@ -36,8 +36,8 @@ func (f *fakeService) Search(ctx context.Context, req *pb.SearchRequest) (*pb.Se
 	return &pb.SearchResponse{TotalArtists: 1}, f.err
 }
 
-func (f *fakeService) GetRelease(_ context.Context, id string) (*pb.Release, error) {
-	return &pb.Release{Id: id}, f.err
+func (f *fakeService) GetRelease(_ context.Context, id, editionID string) (*pb.Release, error) {
+	return &pb.Release{Id: id, Edition: &pb.Edition{Id: editionID}}, f.err
 }
 
 func (f *fakeService) MatchRelease(_ context.Context, req *pb.MatchReleaseRequest) (*pb.MatchReleaseResponse, error) {
@@ -108,6 +108,9 @@ func TestHTTPRoutes(t *testing.T) {
 	}
 	if code, body = request(t, "GET", url+"/v1/releases/abc", ""); code != 200 || !strings.Contains(body, `"abc"`) {
 		t.Errorf("release: %d %s", code, body)
+	}
+	if _, body = request(t, "GET", url+"/v1/releases/abc?edition_id=def", ""); !strings.Contains(body, `"def"`) {
+		t.Errorf("edition: %s", body)
 	}
 	code, body = request(t, "POST", url+"/v1/releases:match", `{"title":"Igor","artists":["Tyler, The Creator"],"kind":"RELEASE_KIND_ALBUM"}`)
 	if code != 200 || service.match.GetTitle() != "Igor" {

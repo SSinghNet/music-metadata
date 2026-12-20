@@ -256,3 +256,83 @@ func TestIdenticalReleasesMatchTheSameIDInAnyOrder(t *testing.T) {
 		}
 	}
 }
+
+func TestTitleWordingVariations(t *testing.T) {
+	cases := []struct {
+		name, wanted, found, released string
+		secondary                     []string
+		want                          bool
+	}{
+		{"edition word without brackets", "Harbor Deluxe", "Harbor", "2019-01-01", nil, true},
+		{"deluxe inside a title", "Deluxe Harbor", "Harbor", "2026-12-04", nil, false},
+		{"OST", "Harbor (OST)", "Harbor: Original Motion Picture Soundtrack", "2019-01-01", []string{"Soundtrack"}, true},
+		{"plain soundtrack", "Harbor Soundtrack", "Harbor (Official Motion Picture Soundtrack)", "2019-01-01", []string{"Soundtrack"}, true},
+		{"soundtrack is not score", "Harbor (Original Score)", "Harbor (Original Soundtrack)", "2026-12-04", []string{"Soundtrack"}, false},
+		{"article", "Harbor (Prelude)", "Harbor: The Prelude", "2019-01-01", nil, true},
+		{"self-titled", "Self-Titled", "Ana Reyes", "2019-01-01", nil, true},
+		{"s/t", "s/t", "Ana Reyes", "2019-01-01", nil, true},
+		{"self-titled with a note", "Self-Titled (Gold)", "Ana Reyes", "2026-12-01", nil, true},
+		{"album really called self-titled", "Self-Titled", "Self Titled", "2019-01-01", nil, true},
+		{"self-titled is not any album", "Self-Titled", "Harbor", "2026-12-04", nil, false},
+		{"credited name before title", "Ana Reyes: Complete Works", "Complete Works", "2019-01-01", nil, true},
+		{"uncredited name before title", "Bo Lindqvist: Complete Works", "Complete Works", "2026-12-04", nil, false},
+		{"bracketed note, same fortnight", "Harbor (All the Takes)", "Harbor", "2026-12-01", nil, true},
+		{"bracketed note, earlier release", "Harbor (All the Takes)", "Harbor", "2026-10-20", nil, false},
+		{"flips", "Harbor (Flips)", "Harbor", "2026-12-04", nil, false},
+		{"remixes", "Harbor (Remixes)", "Harbor", "2026-12-04", nil, false},
+		{"live", "Harbor (Live at Home)", "Harbor", "2026-12-04", nil, false},
+		{"volume", "Harbor (Vol. II)", "Harbor", "2026-12-04", nil, false},
+		{"part number", "Harbor (2)", "Harbor", "2026-12-04", nil, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			resp := matchAlbum(t, []musicbrainz.ReleaseGroup{{Title: c.found, FirstReleaseDate: c.released, SecondaryTypes: c.secondary, ArtistCredit: credit("Ana Reyes")}},
+				&pb.MatchReleaseRequest{Title: c.wanted, Artists: []string{"Ana Reyes"}, ReferenceDate: &date.Date{Year: 2026, Month: 12, Day: 4}})
+			if (resp.Match != nil) != c.want {
+				t.Fatalf("resp = %v", resp)
+			}
+		})
+	}
+}
+
+func TestMatchReportsTheRequestedEdition(t *testing.T) {
+	edition := func(id, title, comment, released string) musicbrainz.Release {
+		return musicbrainz.Release{ID: id, Title: title, Disambiguation: comment, Date: released, Status: "Official"}
+	}
+	editions := []musicbrainz.Release{
+		edition("original", "Harbor", "", "1996-07-16"),
+		edition("anniversary", "Harbor", "30th Anniversary Deluxe Edition", "2026-12-01"),
+		edition("old-deluxe", "Harbor (deluxe)", "", "2006-01-01"),
+		edition("deluxe", "Harbor", "Deluxe Edition", "2026-12-01"),
+		{ID: "bootleg", Title: "Harbor", Disambiguation: "super deluxe", Status: "Bootleg"},
+	}
+	cases := []struct{ title, found, note, id string }{
+		{"Harbor (Deluxe Edition)", "Harbor", "Deluxe Edition", "deluxe"},
+		{"Harbor Deluxe", "Harbor", "Deluxe", "deluxe"},
+		{"Harbor (30th Anniversary Edition)", "Harbor", "30th Anniversary Edition", "anniversary"},
+		{"Harbor (Super Deluxe)", "Harbor", "Super Deluxe", ""},
+		{"Harbor 30 Year Anniversary Edition", "Harbor", "30 Year Anniversary Edition", ""},
+		{"Harbor 30th Anniversary Edition", "Harbor", "30th Anniversary Edition", "anniversary"},
+		{"Harbor (^_^) EP", "Harbor (^_^)", "", ""},
+		{"Harbor", "Harbor", "", ""},
+		{"Harbor EP", "Harbor", "", ""},
+		{"Harbor (feat. Bo)", "Harbor", "", ""},
+		{"Harbor (Deluxe)", "Harbor (Deluxe)", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.title, func(t *testing.T) {
+			catalog := &fakeCatalog{editions: editions, groups: musicbrainz.Page[musicbrainz.ReleaseGroup]{Items: []musicbrainz.ReleaseGroup{{ID: "rg", Title: c.found, ArtistCredit: credit("Ana")}}}}
+			resp, err := NewService(catalog).MatchRelease(context.Background(), &pb.MatchReleaseRequest{
+				Title: c.title, Artists: []string{"Ana"}, Kind: pb.ReleaseKind_RELEASE_KIND_ALBUM, ReferenceDate: &date.Date{Year: 2026, Month: 12, Day: 4}})
+			if err != nil || resp.Match == nil {
+				t.Fatalf("resp=%v err=%v", resp, err)
+			}
+			if resp.Match.EditionNote != c.note || resp.Match.EditionId != c.id {
+				t.Fatalf("note=%q id=%q", resp.Match.EditionNote, resp.Match.EditionId)
+			}
+			if (catalog.editionLookups > 0) != (c.note != "") {
+				t.Fatalf("lookups = %d", catalog.editionLookups)
+			}
+		})
+	}
+}

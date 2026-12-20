@@ -68,6 +68,16 @@ func (c *Client) FindReleaseGroupsByID(ctx context.Context, ids []string) ([]Rel
 	return page.Items, err
 }
 
+func (c *Client) FindEditions(ctx context.Context, releaseGroupID, note string) ([]Release, error) {
+	var out struct {
+		Releases []Release `json:"releases"`
+	}
+	terms := ":(" + Escape(note) + ")"
+	query := "rgid:" + releaseGroupID + " AND (release" + terms + " OR comment" + terms + ")"
+	err := c.search(ctx, "release", query, MaxPageSize, 0, &out)
+	return out.Releases, err
+}
+
 func (c *Client) FindRecordings(ctx context.Context, title string, artists ArtistFilter) ([]Recording, error) {
 	var out struct {
 		Recordings []Recording `json:"recordings"`
@@ -105,7 +115,7 @@ func (c *Client) OfficialReleases(ctx context.Context, releaseGroupID string) ([
 
 func (c *Client) Release(ctx context.Context, id string) (Release, error) {
 	var out Release
-	params := url.Values{"inc": {"artist-credits labels recordings"}}
+	params := url.Values{"inc": {"artist-credits labels recordings release-groups"}}
 	err := c.get(ctx, "release/"+url.PathEscape(id), params, &out)
 	return out, err
 }

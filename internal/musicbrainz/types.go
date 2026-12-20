@@ -68,16 +68,17 @@ type ReleaseGroup struct {
 }
 
 type Release struct {
-	ID           string         `json:"id"`
-	Title        string         `json:"title"`
-	Status       string         `json:"status"`
-	Date         string         `json:"date"`
-	Country      string         `json:"country"`
-	Barcode      string         `json:"barcode"`
-	ArtistCredit []ArtistCredit `json:"artist-credit"`
-	LabelInfo    []LabelInfo    `json:"label-info"`
-	Media        []Medium       `json:"media"`
-	ReleaseGroup ReleaseGroup   `json:"release-group"`
+	ID             string         `json:"id"`
+	Title          string         `json:"title"`
+	Disambiguation string         `json:"disambiguation"`
+	Status         string         `json:"status"`
+	Date           string         `json:"date"`
+	Country        string         `json:"country"`
+	Barcode        string         `json:"barcode"`
+	ArtistCredit   []ArtistCredit `json:"artist-credit"`
+	LabelInfo      []LabelInfo    `json:"label-info"`
+	Media          []Medium       `json:"media"`
+	ReleaseGroup   ReleaseGroup   `json:"release-group"`
 }
 
 type LabelInfo struct {

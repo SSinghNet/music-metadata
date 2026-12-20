@@ -26,6 +26,8 @@ type fakeCatalog struct {
 	group            musicbrainz.ReleaseGroup
 	official         []musicbrainz.Release
 	groupsByArtistID []musicbrainz.ReleaseGroup
+	editions         []musicbrainz.Release
+	editionLookups   int
 	artistLookups    int
 	err              error
 	block            chan struct{}
@@ -60,6 +62,11 @@ func (f *fakeCatalog) FindReleaseGroupsByID(context.Context, []string) ([]musicb
 	return f.groups.Items, f.err
 }
 
+func (f *fakeCatalog) FindEditions(context.Context, string, string) ([]musicbrainz.Release, error) {
+	f.editionLookups++
+	return f.editions, f.err
+}
+
 func (f *fakeCatalog) FindRecordings(context.Context, string, musicbrainz.ArtistFilter) ([]musicbrainz.Recording, error) {
 	return f.recordings, f.err
 }
@@ -82,7 +89,7 @@ func (f *fakeCatalog) OfficialReleases(context.Context, string) ([]musicbrainz.R
 }
 
 func (f *fakeCatalog) Release(_ context.Context, id string) (musicbrainz.Release, error) {
-	return musicbrainz.Release{ID: id}, nil
+	return musicbrainz.Release{ID: id, ReleaseGroup: musicbrainz.ReleaseGroup{ID: releaseID}}, nil
 }
 
 func (f *fakeCatalog) ArtistReleaseGroups(_ context.Context, _ string, types []string, _, _ int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error) {
@@ -129,7 +136,7 @@ func TestFailedExtraIsReportedAndOthersAreKept(t *testing.T) {
 
 func TestCatalogFailureFailsTheRequest(t *testing.T) {
 	s := NewService(&fakeCatalog{err: httpx.ErrNotFound})
-	if _, err := s.GetRelease(context.Background(), releaseID); !errors.Is(err, httpx.ErrNotFound) {
+	if _, err := s.GetRelease(context.Background(), releaseID, ""); !errors.Is(err, httpx.ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -137,7 +144,7 @@ func TestCatalogFailureFailsTheRequest(t *testing.T) {
 func TestInvalidIDIsRejected(t *testing.T) {
 	s := NewService(&fakeCatalog{})
 	for _, id := range []string{"", "radiohead", releaseID + "/x", "../artist"} {
-		if _, err := s.GetRelease(context.Background(), id); !errors.Is(err, ErrInvalid) {
+		if _, err := s.GetRelease(context.Background(), id, ""); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%q: err = %v", id, err)
 		}
 	}
@@ -162,7 +169,7 @@ func TestEditionsAreBrowsedOnlyWhenLookupIsCapped(t *testing.T) {
 			group:    musicbrainz.ReleaseGroup{ID: releaseID, Releases: make([]musicbrainz.Release, count)},
 			official: []musicbrainz.Release{{ID: "browsed", Status: "Official"}},
 		}
-		release, err := NewService(catalog).GetRelease(context.Background(), releaseID)
+		release, err := NewService(catalog).GetRelease(context.Background(), releaseID, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -174,7 +181,7 @@ func TestEditionsAreBrowsedOnlyWhenLookupIsCapped(t *testing.T) {
 }
 
 func TestReleaseWithoutEditions(t *testing.T) {
-	release, err := NewService(&fakeCatalog{group: musicbrainz.ReleaseGroup{ID: releaseID}}).GetRelease(context.Background(), releaseID)
+	release, err := NewService(&fakeCatalog{group: musicbrainz.ReleaseGroup{ID: releaseID}}).GetRelease(context.Background(), releaseID, "")
 	if err != nil || release.Edition != nil {
 		t.Fatalf("release=%v err=%v", release, err)
 	}
@@ -186,9 +193,9 @@ func TestConcurrentLookupsShareOneCallAndSurviveACancelledCaller(t *testing.T) {
 		s := NewService(catalog)
 		first, cancel := context.WithCancel(context.Background())
 		firstErr, secondErr := make(chan error, 1), make(chan error, 1)
-		go func() { _, err := s.GetRelease(first, releaseID); firstErr <- err }()
+		go func() { _, err := s.GetRelease(first, releaseID, ""); firstErr <- err }()
 		synctest.Wait()
-		go func() { _, err := s.GetRelease(context.Background(), releaseID); secondErr <- err }()
+		go func() { _, err := s.GetRelease(context.Background(), releaseID, ""); secondErr <- err }()
 		synctest.Wait()
 		cancel()
 		if err := <-firstErr; !errors.Is(err, context.Canceled) {
@@ -256,5 +263,21 @@ func TestPartialDate(t *testing.T) {
 	}
 	if partialDate("") != nil || partialDate("????-05") != nil {
 		t.Error("unknown year must be nil")
+	}
+}
+
+func TestRequestedEditionMustBelongToTheRelease(t *testing.T) {
+	const editionID = "1834eae1-741b-3c03-9ca5-0df3decb43ea"
+	group := musicbrainz.ReleaseGroup{ID: releaseID, Releases: []musicbrainz.Release{{ID: "original", Status: "Official"}}}
+	release, err := NewService(&fakeCatalog{group: group}).GetRelease(context.Background(), releaseID, editionID)
+	if err != nil || release.Edition.Id != editionID {
+		t.Fatalf("release=%v err=%v", release, err)
+	}
+	other := musicbrainz.ReleaseGroup{ID: artistID}
+	if _, err := NewService(&fakeCatalog{group: other}).GetRelease(context.Background(), artistID, editionID); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := NewService(&fakeCatalog{group: group}).GetRelease(context.Background(), releaseID, "deluxe"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("err = %v", err)
 	}
 }
