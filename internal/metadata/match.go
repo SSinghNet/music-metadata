@@ -126,20 +126,47 @@ func (s *Service) MatchRelease(ctx context.Context, req *pb.MatchReleaseRequest)
 			RecordingId: c.recordingID,
 		})
 	}
-	if matched(candidates) {
-		resp.Match = resp.Candidates[0]
-		if req.GetKind() == pb.ReleaseKind_RELEASE_KIND_ALBUM {
-			resp.Match.EditionNote = missingNote(wanted.title, resp.Match.Release.Title)
-		}
+	if !matched(candidates) {
+		return resp, nil
 	}
-	if note := resp.GetMatch().GetEditionNote(); note != "" {
-		editions, err := s.catalog.FindEditions(ctx, resp.Match.Release.Id, note)
-		if err != nil {
-			return nil, err
-		}
-		resp.Match.EditionId = chooseEdition(editions, note, wanted.reference)
+	resp.Match = resp.Candidates[0]
+	if req.GetKind() != pb.ReleaseKind_RELEASE_KIND_ALBUM {
+		return resp, nil
 	}
+	chosen, note, editionID, err := s.requestedEdition(ctx, wanted, candidates)
+	if err != nil {
+		return nil, err
+	}
+	resp.Match = resp.Candidates[chosen]
+	resp.Match.EditionNote, resp.Match.EditionId = note, editionID
+	resp.Candidates = slices.Insert(slices.Delete(resp.Candidates, chosen, chosen+1), 0, resp.Match)
 	return resp, nil
+}
+
+func (s *Service) requestedEdition(ctx context.Context, wanted wantedRelease, candidates []candidate) (chosen int, note, editionID string, err error) {
+	first := candidates[0]
+	note = missingNote(wanted.title, first.group.Title)
+	closest := distance(first.group.FirstReleaseDate, wanted.reference)
+	for i, c := range candidates {
+		candidateNote := missingNote(wanted.title, c.group.Title)
+		if c.confidence != first.confidence || len(c.group.SecondaryTypes) != len(first.group.SecondaryTypes) || candidateNote == "" {
+			continue
+		}
+		editions, err := s.catalog.FindEditions(ctx, c.group.ID, candidateNote)
+		if err != nil {
+			return 0, "", "", err
+		}
+		edition, found := chooseEdition(editions, candidateNote, wanted.reference)
+		if !found {
+			continue
+		}
+		away := distance(edition.Date, wanted.reference)
+		if i == 0 || away < closest || (editionID == "" && away == closest) {
+			chosen, note, editionID = i, candidateNote, edition.ID
+			closest = min(closest, away)
+		}
+	}
+	return chosen, note, editionID, nil
 }
 
 func missingNote(wanted, found string) string {
@@ -162,7 +189,7 @@ func missingNote(wanted, found string) string {
 	return ""
 }
 
-func chooseEdition(editions []musicbrainz.Release, note string, reference *date.Date) string {
+func chooseEdition(editions []musicbrainz.Release, note string, reference *date.Date) (musicbrainz.Release, bool) {
 	required := strings.Fields(withoutWords(note, genericNote))
 	var fitting []musicbrainz.Release
 	extra := func(r musicbrainz.Release) int {
@@ -176,7 +203,7 @@ func chooseEdition(editions []musicbrainz.Release, note string, reference *date.
 		}
 	}
 	if len(fitting) == 0 {
-		return ""
+		return musicbrainz.Release{}, false
 	}
 	return slices.MinFunc(fitting, func(a, b musicbrainz.Release) int {
 		return cmp.Or(
@@ -184,7 +211,7 @@ func chooseEdition(editions []musicbrainz.Release, note string, reference *date.
 			cmp.Compare(distance(a.Date, reference), distance(b.Date, reference)),
 			cmp.Compare(a.ID, b.ID),
 		)
-	}).ID
+	}), true
 }
 
 func matched(candidates []candidate) bool {

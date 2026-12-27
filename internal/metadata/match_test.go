@@ -336,3 +336,52 @@ func TestMatchReportsTheRequestedEdition(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestedEditionSeparatesSelfTitledAlbums(t *testing.T) {
+	on := func(released string) *date.Date { return partialDate(released) }
+	deluxe := func(id, released string) []musicbrainz.Release {
+		return []musicbrainz.Release{{ID: id, Title: "Ana", Disambiguation: "deluxe edition", Date: released, Status: "Official"}}
+	}
+	groups := []musicbrainz.ReleaseGroup{
+		{ID: "blue", Title: "Ana", ArtistCredit: credit("Ana"), FirstReleaseDate: "1994-05-10"},
+		{ID: "green", Title: "Ana", ArtistCredit: credit("Ana"), FirstReleaseDate: "2001-05-15"},
+		{ID: "live", Title: "Ana", ArtistCredit: credit("Ana"), FirstReleaseDate: "2004-01-01", SecondaryTypes: []string{"Live"}},
+	}
+	for _, c := range []struct {
+		name, title string
+		reference   *date.Date
+		editions    map[string][]musicbrainz.Release
+		id, edition string
+		lookups     int
+	}{
+		{"only an older album has it", "Ana (Deluxe Edition)", on("2004-03-25"), map[string][]musicbrainz.Release{"blue": deluxe("blue-deluxe", "2004-03-23")}, "blue", "blue-deluxe", 2},
+		{"both have it", "Ana (Deluxe Edition)", on("2004-03-25"), map[string][]musicbrainz.Release{"blue": deluxe("blue-deluxe", "2004-03-23"), "green": deluxe("green-deluxe", "2011-01-01")}, "blue", "blue-deluxe", 2},
+		{"the closest album has the closest edition", "Ana (Deluxe Edition)", on("2011-01-05"), map[string][]musicbrainz.Release{"blue": deluxe("blue-deluxe", "2004-03-23"), "green": deluxe("green-deluxe", "2011-01-01")}, "green", "green-deluxe", 2},
+		{"none has it", "Ana (Deluxe Edition)", on("2004-03-25"), nil, "green", "", 2},
+		{"an old edition of a namesake", "Ana (Deluxe Edition)", on("2001-05-15"), map[string][]musicbrainz.Release{"blue": deluxe("blue-deluxe", "2004-03-23")}, "green", "", 2},
+		{"an undated edition of a namesake", "Ana (Deluxe Edition)", on("2004-03-25"), map[string][]musicbrainz.Release{"blue": deluxe("blue-deluxe", "")}, "green", "", 2},
+		{"no reference date", "Ana (Deluxe Edition)", nil, map[string][]musicbrainz.Release{"green": deluxe("green-deluxe", "2011-01-01")}, "green", "green-deluxe", 2},
+		{"a less likely release has it", "Ana (Deluxe Edition)", on("2004-03-25"), map[string][]musicbrainz.Release{"live": deluxe("live-deluxe", "2004-03-23")}, "green", "", 2},
+		{"no edition is named", "Ana", on("2004-03-25"), map[string][]musicbrainz.Release{"blue": deluxe("blue-deluxe", "2004-03-23")}, "green", "", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			catalog := &fakeCatalog{editionsByGroup: c.editions, groups: musicbrainz.Page[musicbrainz.ReleaseGroup]{Items: groups}}
+			resp, err := NewService(catalog).MatchRelease(context.Background(), &pb.MatchReleaseRequest{
+				Title: c.title, Artists: []string{"Ana"}, Kind: pb.ReleaseKind_RELEASE_KIND_ALBUM, ReferenceDate: c.reference})
+			if err != nil || resp.Match == nil {
+				t.Fatalf("match = %v, error = %v", resp.GetMatch(), err)
+			}
+			if resp.Match.Release.Id != c.id || resp.Match.EditionId != c.edition || catalog.editionLookups != c.lookups {
+				t.Errorf("got %s, edition %q after %d lookups, want %s, %q after %d", resp.Match.Release.Id, resp.Match.EditionId, catalog.editionLookups, c.id, c.edition, c.lookups)
+			}
+			if len(resp.Candidates) != len(groups) || resp.Candidates[0] != resp.Match {
+				t.Errorf("the match is not the first of %d candidates", len(groups))
+			}
+			for _, other := range resp.Candidates[1:] {
+				if other.EditionNote != "" || other.EditionId != "" || other.Release.Id == c.id {
+					t.Errorf("candidate = %v", other)
+				}
+			}
+		})
+	}
+}

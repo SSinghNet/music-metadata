@@ -33,6 +33,7 @@ type fakeCatalog struct {
 	official         []musicbrainz.Release
 	groupsByArtistID []musicbrainz.ReleaseGroup
 	editions         []musicbrainz.Release
+	editionsByGroup  map[string][]musicbrainz.Release
 	editionLookups   int
 	artistLookups    int
 	err              error
@@ -68,9 +69,9 @@ func (f *fakeCatalog) FindReleaseGroupsByID(context.Context, []string) ([]musicb
 	return f.groups.Items, f.err
 }
 
-func (f *fakeCatalog) FindEditions(context.Context, string, string) ([]musicbrainz.Release, error) {
+func (f *fakeCatalog) FindEditions(_ context.Context, releaseGroupID, _ string) ([]musicbrainz.Release, error) {
 	f.editionLookups++
-	return f.editions, f.err
+	return append(slices.Clone(f.editions), f.editionsByGroup[releaseGroupID]...), f.err
 }
 
 func (f *fakeCatalog) FindRecordings(context.Context, string, musicbrainz.ArtistFilter) ([]musicbrainz.Recording, error) {
