@@ -61,3 +61,32 @@ func TestOnlyCommonsImagesAreLookedUp(t *testing.T) {
 		}
 	}
 }
+
+func TestPlainTextKeepsWhatAReaderSees(t *testing.T) {
+	for markup, want := range map[string]string{
+		`Unknown author<span style="display: none;">Unknown author</span>`: "Unknown author",
+		`<span style="DISPLAY:none">a <b>b</b></span>Ana`:                  "Ana",
+		`Ana<br>Bo`:                          "Ana Bo",
+		`<ul><li>Ana</li><li>Bo</li></ul>`:   "Ana Bo",
+		`<p>Ana</p><p>Bo</p>`:                "Ana Bo",
+		`<a href="x">An</a>a &lt;3 &amp; Bo`: "Ana <3 & Bo",
+		``:                                   "",
+	} {
+		if got := plainText(markup); got != want {
+			t.Errorf("plainText(%q) = %q, want %q", markup, got, want)
+		}
+	}
+}
+
+func TestImageReportsErrorsInSuccessfulResponses(t *testing.T) {
+	for body, fails := range map[string]bool{
+		`{"error":{"code":"ratelimited"}}`: true, `{"query":{}}`: true, `{"query":{"pages":[{"missing":true}]}}`: false,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(body)) }))
+		got, err := New("", "", srv.URL, "").Image(t.Context(), photo)
+		srv.Close()
+		if (err != nil) != fails || got != (Image{}) {
+			t.Errorf("%s gave %+v, %v", body, got, err)
+		}
+	}
+}

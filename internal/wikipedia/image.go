@@ -2,6 +2,7 @@ package wikipedia
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -10,6 +11,8 @@ import (
 )
 
 const imageWidth = 1280
+
+var separating = map[string]bool{"br": true, "p": true, "div": true, "li": true, "ul": true, "ol": true, "td": true, "th": true, "tr": true, "table": true}
 
 type Image struct {
 	URL        string
@@ -28,6 +31,9 @@ func (c *Client) Image(ctx context.Context, originalImage string) (Image, error)
 		Value string `json:"value"`
 	}
 	var out struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
 		Query struct {
 			Pages []struct {
 				ImageInfo []struct {
@@ -58,7 +64,10 @@ func (c *Client) Image(ctx context.Context, originalImage string) (Image, error)
 	if err := c.http.Get(ctx, c.commonsURL+"?"+params.Encode(), &out); err != nil {
 		return Image{}, err
 	}
-	if len(out.Query.Pages) == 0 || len(out.Query.Pages[0].ImageInfo) == 0 {
+	if out.Error.Code != "" || len(out.Query.Pages) == 0 {
+		return Image{}, fmt.Errorf("commons returned no page for the image, error code %q", out.Error.Code)
+	}
+	if len(out.Query.Pages[0].ImageInfo) == 0 {
 		return Image{}, nil
 	}
 	info := out.Query.Pages[0].ImageInfo[0]
@@ -99,25 +108,44 @@ func withoutQuery(address string) string {
 }
 
 func plainText(markup string) string {
+	root, err := html.Parse(strings.NewReader(markup))
+	if err != nil {
+		return ""
+	}
 	var text strings.Builder
-	tokens := html.NewTokenizer(strings.NewReader(markup))
-	hidden := 0
-	for {
-		switch tokens.Next() {
-		case html.ErrorToken:
-			return strings.Join(strings.Fields(text.String()), " ")
-		case html.TextToken:
-			if hidden == 0 {
-				text.WriteString(html.UnescapeString(string(tokens.Raw())))
-			}
-		case html.StartTagToken:
-			if name, _ := tokens.TagName(); string(name) == "style" || string(name) == "script" {
-				hidden++
-			}
-		case html.EndTagToken:
-			if name, _ := tokens.TagName(); hidden > 0 && (string(name) == "style" || string(name) == "script") {
-				hidden--
-			}
+	writeVisible(&text, root)
+	return strings.Join(strings.Fields(text.String()), " ")
+}
+
+func writeVisible(text *strings.Builder, node *html.Node) {
+	if node.Type == html.TextNode {
+		text.WriteString(node.Data)
+		return
+	}
+	if isHidden(node) {
+		return
+	}
+	separate := separating[node.Data]
+	if separate {
+		text.WriteString(" ")
+	}
+	for child := range node.ChildNodes() {
+		writeVisible(text, child)
+	}
+	if separate {
+		text.WriteString(" ")
+	}
+}
+
+func isHidden(node *html.Node) bool {
+	if node.Data == "style" || node.Data == "script" {
+		return true
+	}
+	for _, attribute := range node.Attr {
+		style := strings.ToLower(strings.ReplaceAll(attribute.Val, " ", ""))
+		if attribute.Key == "style" && strings.Contains(style, "display:none") {
+			return true
 		}
 	}
+	return false
 }
