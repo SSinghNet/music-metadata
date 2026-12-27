@@ -10,7 +10,7 @@ A future central service will ingest `new-music-agg` events, look them up here, 
 
 ## Decision
 
-This service has no database and no cache. Memory holds only rate limiter state and lookups in progress. Identical concurrent `GetArtist` and `GetRelease` calls share one lookup.
+This service has no database and no cache. Memory holds only rate limiter state and lookups in progress. Identical concurrent `GetArtist` and `GetRelease` calls share one lookup, if they have the same priority (ADR 8).
 
 ## Consequences
 

@@ -40,7 +40,8 @@ func TestDoesNotRetryPermanentFailures(t *testing.T) {
 	for name, h := range map[string]http.HandlerFunc{
 		"not found":   func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(404) },
 		"bad request": func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(400) },
-		"html page":   func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("<!DOCTYPE html>")) },
+		"bad JSON":    func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"a" 1}`)) },
+		"wrong shape": func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`[]`)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -49,8 +50,40 @@ func TestDoesNotRetryPermanentFailures(t *testing.T) {
 			if err == nil || calls.Load() != 1 {
 				t.Fatalf("err=%v calls=%d", err, calls.Load())
 			}
+			if IsRejected(err) == (name == "not found") {
+				t.Fatalf("rejected = %v for %v", IsRejected(err), err)
+			}
 			if errors.Is(err, ErrNotFound) != (name == "not found") {
 				t.Fatalf("unexpected error %v", err)
+			}
+		})
+	}
+}
+
+func TestRetriesInterruptedAnswers(t *testing.T) {
+	for name, interrupt := range map[string]http.HandlerFunc{
+		"maintenance page": func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("<!DOCTYPE html>")) },
+		"cut off":          func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(`{"a":`)) },
+		"dropped connection": func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", "100")
+			w.Write([]byte(`{"a":`))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var calls atomic.Int32
+			url := serve(t, func(w http.ResponseWriter, r *http.Request) {
+				if calls.Add(1) < 3 {
+					interrupt(w, r)
+					return
+				}
+				w.Write([]byte(`{}`))
+			})
+			client := New(Options{Attempts: 2, Backoff: time.Millisecond})
+			if err := client.Get(t.Context(), url, &struct{}{}); err == nil || IsRejected(err) {
+				t.Fatalf("err = %v", err)
+			}
+			if err := client.Get(t.Context(), url, &struct{}{}); err != nil {
+				t.Fatalf("after recovery: %v", err)
 			}
 		})
 	}

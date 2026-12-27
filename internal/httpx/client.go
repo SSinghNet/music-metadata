@@ -9,11 +9,10 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strconv"
-	"sync"
+	"strings"
 	"time"
-
-	"golang.org/x/time/rate"
 )
 
 const (
@@ -42,12 +41,9 @@ type Options struct {
 }
 
 type Client struct {
-	http    *http.Client
-	opts    Options
-	limiter *rate.Limiter
-
-	mu          sync.Mutex
-	pausedUntil time.Time
+	http  *http.Client
+	opts  Options
+	turns turns
 }
 
 func New(opts Options) *Client {
@@ -56,9 +52,9 @@ func New(opts Options) *Client {
 	}
 	opts.Attempts = max(opts.Attempts, 1)
 	return &Client{
-		http:    &http.Client{Timeout: opts.Timeout},
-		opts:    opts,
-		limiter: rate.NewLimiter(rate.Every(opts.Interval), 1),
+		http:  &http.Client{Timeout: opts.Timeout},
+		opts:  opts,
+		turns: turns{interval: opts.Interval},
 	}
 }
 
@@ -82,7 +78,7 @@ func (c *Client) do(ctx context.Context, method, url string, body []byte, out an
 				return errors.Join(waitErr, err)
 			}
 		}
-		if waitErr := c.waitTurn(ctx); waitErr != nil {
+		if waitErr := c.turns.wait(ctx); waitErr != nil {
 			return errors.Join(waitErr, err)
 		}
 		err = c.once(ctx, method, url, body, out)
@@ -91,22 +87,6 @@ func (c *Client) do(ctx context.Context, method, url string, body []byte, out an
 		}
 	}
 	return err
-}
-
-func (c *Client) waitTurn(ctx context.Context) error {
-	c.mu.Lock()
-	pause := time.Until(c.pausedUntil)
-	c.mu.Unlock()
-	if err := sleep(ctx, pause); err != nil {
-		return err
-	}
-	if err := c.limiter.Wait(ctx); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("%w: %v", context.DeadlineExceeded, err)
-	}
-	return nil
 }
 
 type decodeError struct{ err error }
@@ -140,6 +120,9 @@ func (c *Client) once(ctx context.Context, method, url string, body []byte, out 
 		return &StatusError{Host: req.URL.Host, Code: resp.StatusCode, RetryAfter: time.Duration(seconds) * time.Second}
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(out); err != nil {
+		if isPage := strings.Contains(resp.Header.Get("Content-Type"), "html"); isPage || !isBadJSON(err) {
+			return fmt.Errorf("read response from %s: %w", req.URL.Host, err)
+		}
 		return &decodeError{err}
 	}
 	return nil
@@ -153,9 +136,7 @@ func (c *Client) recordRateHeaders(h http.Header) {
 	if err != nil {
 		return
 	}
-	c.mu.Lock()
-	c.pausedUntil = time.Now().Add(time.Duration(seconds) * time.Second)
-	c.mu.Unlock()
+	c.turns.pause(time.Duration(seconds) * time.Second)
 }
 
 func (c *Client) retryDelay(attempt int, err error) time.Duration {
@@ -165,6 +146,23 @@ func (c *Client) retryDelay(attempt int, err error) time.Duration {
 	}
 	delay += time.Duration(rand.Int64N(int64(c.opts.Backoff)/2 + 1))
 	return min(delay, maxRetryDelay)
+}
+
+func isBadJSON(err error) bool {
+	_, badSyntax := errors.AsType[*json.SyntaxError](err)
+	_, badType := errors.AsType[*json.UnmarshalTypeError](err)
+	return badSyntax || badType
+}
+
+func IsRejected(err error) bool {
+	if _, badBody := errors.AsType[*decodeError](err); badBody {
+		return true
+	}
+	status, ok := errors.AsType[*StatusError](err)
+	if !ok || status.Code < 400 || status.Code >= 500 {
+		return false
+	}
+	return !slices.Contains([]int{http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests}, status.Code)
 }
 
 func retryable(err error) bool {
@@ -179,6 +177,10 @@ func retryable(err error) bool {
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
+	return sleepUnlessWoken(ctx, d, nil)
+}
+
+func sleepUnlessWoken(ctx context.Context, d time.Duration, wake <-chan struct{}) error {
 	if d <= 0 {
 		return ctx.Err()
 	}
@@ -187,6 +189,8 @@ func sleep(ctx context.Context, d time.Duration) error {
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
+	case <-wake:
+		return nil
 	case <-timer.C:
 		return nil
 	}

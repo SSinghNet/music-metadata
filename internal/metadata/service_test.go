@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
 
@@ -223,6 +224,74 @@ func TestConcurrentLookupsShareOneCallAndSurviveACancelledCaller(t *testing.T) {
 		}
 		if n := catalog.groupLookups.Load(); n != 1 {
 			t.Errorf("lookups = %d", n)
+		}
+	})
+}
+
+func TestInteractiveLookupDoesNotJoinABackgroundOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		catalog := &priorityCatalog{releaseBackground: make(chan struct{})}
+		s := NewService(catalog)
+		background := httpx.WithBackground(t.Context())
+		results := make(chan error, 2)
+		for range 2 {
+			go func() { _, err := s.GetRelease(background, releaseID, ""); results <- err }()
+		}
+		synctest.Wait()
+		if _, err := s.GetRelease(t.Context(), releaseID, ""); err != nil {
+			t.Fatal(err)
+		}
+		close(catalog.releaseBackground)
+		for range 2 {
+			if err := <-results; err != nil {
+				t.Error(err)
+			}
+		}
+		if b, i := catalog.background.Load(), catalog.interactive.Load(); b != 1 || i != 1 {
+			t.Errorf("background lookups = %d, interactive lookups = %d", b, i)
+		}
+	})
+}
+
+type priorityCatalog struct {
+	fakeCatalog
+	releaseBackground       chan struct{}
+	background, interactive atomic.Int32
+}
+
+func (c *priorityCatalog) ReleaseGroup(ctx context.Context, _ string) (musicbrainz.ReleaseGroup, error) {
+	if httpx.IsBackground(ctx) {
+		c.background.Add(1)
+		<-c.releaseBackground
+	} else {
+		c.interactive.Add(1)
+	}
+	return musicbrainz.ReleaseGroup{}, nil
+}
+
+type slowSearchCatalog struct {
+	fakeCatalog
+}
+
+func (*slowSearchCatalog) SearchArtists(context.Context, string, int, int) (musicbrainz.Page[musicbrainz.Artist], error) {
+	time.Sleep(time.Second)
+	return musicbrainz.Page[musicbrainz.Artist]{Total: 1}, nil
+}
+
+func (*slowSearchCatalog) SearchReleaseGroups(context.Context, string, int, int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error) {
+	time.Sleep(time.Second)
+	return musicbrainz.Page[musicbrainz.ReleaseGroup]{Total: 2}, nil
+}
+
+func TestSearchLooksUpBothTypesAtTheSameTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		resp, err := NewService(&slowSearchCatalog{}).Search(t.Context(), &pb.SearchRequest{Query: "x"})
+		if err != nil || resp.TotalArtists != 1 || resp.TotalReleases != 2 {
+			t.Fatalf("resp = %v, err = %v", resp, err)
+		}
+		if elapsed := time.Since(start); elapsed != time.Second {
+			t.Errorf("search took %v", elapsed)
 		}
 	})
 }
