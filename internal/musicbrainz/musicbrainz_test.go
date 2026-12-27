@@ -85,3 +85,37 @@ func TestArtistFilterUsesIDsWhenResolved(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseReportsItsOwnFrontCover(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{"cover-art-archive":{"artwork":true,"count":2,"front":true,"back":true,"darkened":false}}`:  true,
+		`{"cover-art-archive":{"artwork":true,"count":1,"front":false,"back":true,"darkened":false}}`: false,
+		`{}`: false,
+	} {
+		c, _ := recorded(t, body)
+		r, err := c.Release(context.Background(), "x")
+		if err != nil || r.CoverArt.Front != want {
+			t.Errorf("%s: front=%v err=%v", body, r.CoverArt.Front, err)
+		}
+	}
+}
+
+func TestRecordingReleasesFetchesEveryPage(t *testing.T) {
+	pages := map[string]string{
+		"0": `{"release-count":3,"releases":[{"id":"a"},{"id":"b"}]}`,
+		"2": `{"release-count":3,"releases":[{"id":"c"}]}`,
+	}
+	var requests int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		if r.URL.Path != "/release" || r.URL.Query().Get("recording") != "x" {
+			t.Errorf("url = %s", r.URL)
+		}
+		w.Write([]byte(pages[r.URL.Query().Get("offset")]))
+	}))
+	defer srv.Close()
+	releases, err := NewWithHTTP(srv.URL, httpx.New(httpx.Options{})).RecordingReleases(context.Background(), "x")
+	if err != nil || len(releases) != 3 || releases[2].ID != "c" || requests != 2 {
+		t.Fatalf("releases=%v requests=%d err=%v", releases, requests, err)
+	}
+}

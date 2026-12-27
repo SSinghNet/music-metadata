@@ -3,7 +3,7 @@ module github.com/SSinghNet/music-metadata
 go 1.26.0
 
 require (
-	github.com/SSinghNet/music-contracts v0.2.0
+	github.com/SSinghNet/music-contracts v0.3.0
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.35.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/text v0.45.0

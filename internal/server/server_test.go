@@ -40,6 +40,10 @@ func (f *fakeService) GetRelease(_ context.Context, id, editionID string) (*pb.R
 	return &pb.Release{Id: id, Edition: &pb.Edition{Id: editionID}}, f.err
 }
 
+func (f *fakeService) GetTrack(_ context.Context, id string) (*pb.Recording, error) {
+	return &pb.Recording{Id: id}, f.err
+}
+
 func (f *fakeService) MatchRelease(_ context.Context, req *pb.MatchReleaseRequest) (*pb.MatchReleaseResponse, error) {
 	f.match = req
 	return &pb.MatchReleaseResponse{}, f.err
@@ -112,6 +116,9 @@ func TestHTTPRoutes(t *testing.T) {
 	if _, body = request(t, "GET", url+"/v1/releases/abc?edition_id=def", ""); !strings.Contains(body, `"def"`) {
 		t.Errorf("edition: %s", body)
 	}
+	if code, body = request(t, "GET", url+"/v1/tracks/ghi", ""); code != 200 || !strings.Contains(body, `"ghi"`) {
+		t.Errorf("track: %d %s", code, body)
+	}
 	code, body = request(t, "POST", url+"/v1/releases:match", `{"title":"Igor","artists":["Tyler, The Creator"],"kind":"RELEASE_KIND_ALBUM"}`)
 	if code != 200 || service.match.GetTitle() != "Igor" {
 		t.Errorf("match: %d %s", code, body)
@@ -122,5 +129,8 @@ func TestHTTPRoutes(t *testing.T) {
 	service.err = httpx.ErrNotFound
 	if code, _ = request(t, "GET", url+"/v1/releases/abc", ""); code != 404 {
 		t.Errorf("missing release: %d", code)
+	}
+	if code, _ = request(t, "GET", url+"/v1/tracks/ghi", ""); code != 404 {
+		t.Errorf("missing track: %d", code)
 	}
 }

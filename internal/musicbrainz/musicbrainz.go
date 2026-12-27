@@ -120,6 +120,36 @@ func (c *Client) Release(ctx context.Context, id string) (Release, error) {
 	return out, err
 }
 
+func (c *Client) Recording(ctx context.Context, id string) (Recording, error) {
+	var out Recording
+	params := url.Values{"inc": {"artist-credits releases release-groups"}}
+	err := c.get(ctx, "recording/"+url.PathEscape(id), params, &out)
+	return out, err
+}
+
+func (c *Client) RecordingReleases(ctx context.Context, recordingID string) ([]Release, error) {
+	var all []Release
+	for {
+		var page struct {
+			Count    int       `json:"release-count"`
+			Releases []Release `json:"releases"`
+		}
+		err := c.get(ctx, "release", url.Values{
+			"recording": {recordingID},
+			"inc":       {"artist-credits release-groups"},
+			"limit":     {strconv.Itoa(MaxPageSize)},
+			"offset":    {strconv.Itoa(len(all))},
+		}, &page)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page.Releases...)
+		if len(page.Releases) == 0 || len(all) >= page.Count {
+			return all, nil
+		}
+	}
+}
+
 func (c *Client) ArtistReleaseGroups(ctx context.Context, artistID string, types []string, limit, offset int) (Page[ReleaseGroup], error) {
 	var out struct {
 		Count         int            `json:"release-group-count"`

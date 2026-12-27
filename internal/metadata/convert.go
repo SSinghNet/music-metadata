@@ -69,7 +69,7 @@ func releaseMessage(rg musicbrainz.ReleaseGroup) *pb.Release {
 		Disambiguation:   rg.Disambiguation,
 		Genres:           genres(rg.Genres),
 		Links:            links(rg.Relations),
-		CoverArtUrl:      coverArtURL(rg.ID),
+		CoverArtUrl:      releaseCoverURL(rg.ID),
 		Rating:           rating(rg.Rating),
 	}
 }
@@ -82,7 +82,7 @@ func releaseSummary(rg musicbrainz.ReleaseGroup) *pb.ReleaseSummary {
 		PrimaryType:      releaseType(rg.PrimaryType),
 		SecondaryTypes:   rg.SecondaryTypes,
 		FirstReleaseDate: partialDate(rg.FirstReleaseDate),
-		CoverArtUrl:      coverArtURL(rg.ID),
+		CoverArtUrl:      releaseCoverURL(rg.ID),
 	}
 }
 
@@ -105,21 +105,61 @@ func editionMessage(r musicbrainz.Release) *pb.Edition {
 	for _, m := range r.Media {
 		medium := &pb.Medium{Position: m.Position, Format: m.Format, Title: m.Title}
 		for _, t := range m.Tracks {
-			track := &pb.Track{
+			medium.Tracks = append(medium.Tracks, &pb.Track{
 				Position:      t.Position,
 				Number:        t.Number,
 				Title:         t.Title,
+				Duration:      duration(t.Length),
 				RecordingId:   t.Recording.ID,
 				ArtistCredits: artistCredits(t.ArtistCredit),
-			}
-			if t.Length > 0 {
-				track.Duration = durationpb.New(time.Duration(t.Length) * time.Millisecond)
-			}
-			medium.Tracks = append(medium.Tracks, track)
+			})
 		}
 		out.Media = append(out.Media, medium)
 	}
 	return out
+}
+
+func recordingMessage(r musicbrainz.Recording) *pb.Recording {
+	return &pb.Recording{
+		Id:               r.ID,
+		Title:            r.Title,
+		ArtistCredits:    artistCredits(r.ArtistCredit),
+		Duration:         duration(r.Length),
+		Disambiguation:   r.Disambiguation,
+		FirstReleaseDate: partialDate(r.FirstReleaseDate),
+		Releases:         releasesContaining(r.Releases),
+	}
+}
+
+func releasesContaining(editions []musicbrainz.Release) []*pb.ReleaseSummary {
+	official := map[string]bool{}
+	var groups []musicbrainz.ReleaseGroup
+	for _, edition := range editions {
+		group := edition.ReleaseGroup
+		if _, seen := official[group.ID]; !seen {
+			groups = append(groups, group)
+		}
+		official[group.ID] = official[group.ID] || edition.Status == "Official"
+	}
+	slices.SortFunc(groups, func(a, b musicbrainz.ReleaseGroup) int {
+		return cmp.Or(
+			trueFirst(official[a.ID], official[b.ID]),
+			cmp.Compare(sortableDate(a.FirstReleaseDate), sortableDate(b.FirstReleaseDate)),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
+	var out []*pb.ReleaseSummary
+	for _, group := range groups {
+		out = append(out, releaseSummary(group))
+	}
+	return out
+}
+
+func duration(milliseconds int64) *durationpb.Duration {
+	if milliseconds <= 0 {
+		return nil
+	}
+	return durationpb.New(time.Duration(milliseconds) * time.Millisecond)
 }
 
 func artistCredits(credits []musicbrainz.ArtistCredit) []*pb.ArtistCredit {
@@ -167,8 +207,12 @@ func wikidataID(relations []musicbrainz.Relation) string {
 	return ""
 }
 
-func coverArtURL(id string) string {
-	return "https://coverartarchive.org/release-group/" + id + "/front-500"
+func releaseCoverURL(releaseGroupID string) string {
+	return "https://coverartarchive.org/release-group/" + releaseGroupID + "/front-500"
+}
+
+func editionCoverURL(editionID string) string {
+	return "https://coverartarchive.org/release/" + editionID + "/front-500"
 }
 
 func artistType(name string) pb.ArtistType {

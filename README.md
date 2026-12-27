@@ -18,6 +18,7 @@ gRPC listens on `GRPC_PORT` (9090) and HTTP on `PORT` (8081). Set `USER_AGENT` t
 | `GET /v1/artists/{id}` | `GetArtist` |
 | `GET /v1/artists/{id}/releases?types=RELEASE_TYPE_ALBUM` | `ListArtistReleases` |
 | `GET /v1/releases/{id}` | `GetRelease` |
+| `GET /v1/tracks/{id}` | `GetTrack` |
 | `POST /v1/releases:match` | `MatchRelease` |
 
 ```sh
@@ -39,10 +40,11 @@ go run ./cmd/musicmetadata -query "Radiohead"
 - IDs are MusicBrainz IDs. A merged ID still works, but the response carries the current one, so store the ID from the response.
 - An empty `match` is normal for new music. The release may not be in MusicBrainz yet, so try again later.
 - Set `reference_date` on every match. It tells apart releases with the same title, such as Weezer's self-titled albums, and lets a shortened title match its full one.
-- If a match has an `edition_note`, such as "Deluxe Edition", the scraped title named a specific edition. Pass its `edition_id` to `GET /v1/releases/{id}?edition_id=` to get that edition's tracks. If `edition_id` is empty, MusicBrainz does not list that edition, and the tracks would be the original's.
+- If a match has an `edition_note`, such as "Deluxe Edition", the scraped title named a specific edition. Pass its `edition_id` to `GET /v1/releases/{id}?edition_id=` to get that edition's tracks and cover. If `edition_id` is empty, MusicBrainz does not list that edition, and the tracks would be the original's.
+- A track ID is a MusicBrainz recording ID, such as the `recording_id` of a track match. `GET /v1/tracks/{id}` lists each release the track appears on once, official ones first, then the earliest.
 - `match` is also empty when two releases fit equally well. Both are in `candidates`.
 - `unavailable_sources` lists optional sources that failed. Fetch again later to fill the gaps.
-- `cover_art_url` is not checked and can return 404.
+- `cover_art_url` is not checked and can return 404. With an `edition_id`, it is that edition's own cover if MusicBrainz lists one, and otherwise the release's.
 - MusicBrainz allows 1 request per second per IP and drops searches when it is busy. Use deadlines of about 30 seconds, keep concurrency low, and retry `UNAVAILABLE`. Run one instance per IP.
 
 ## Licences

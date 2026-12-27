@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -14,8 +15,9 @@ import (
 )
 
 const (
-	artistID  = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
-	releaseID = "b1392450-e666-3926-a536-22c65f834433"
+	artistID    = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
+	releaseID   = "b1392450-e666-3926-a536-22c65f834433"
+	recordingID = "4a7fea2e-545b-4c63-bc9a-9943cc3a29d7"
 )
 
 type fakeCatalog struct {
@@ -23,6 +25,10 @@ type fakeCatalog struct {
 	artists          musicbrainz.Page[musicbrainz.Artist]
 	groups           musicbrainz.Page[musicbrainz.ReleaseGroup]
 	recordings       []musicbrainz.Recording
+	recording        musicbrainz.Recording
+	allReleases      []musicbrainz.Release
+	pagedRecordingID string
+	coverArt         musicbrainz.CoverArt
 	group            musicbrainz.ReleaseGroup
 	official         []musicbrainz.Release
 	groupsByArtistID []musicbrainz.ReleaseGroup
@@ -89,7 +95,16 @@ func (f *fakeCatalog) OfficialReleases(context.Context, string) ([]musicbrainz.R
 }
 
 func (f *fakeCatalog) Release(_ context.Context, id string) (musicbrainz.Release, error) {
-	return musicbrainz.Release{ID: id, ReleaseGroup: musicbrainz.ReleaseGroup{ID: releaseID}}, nil
+	return musicbrainz.Release{ID: id, ReleaseGroup: musicbrainz.ReleaseGroup{ID: releaseID}, CoverArt: f.coverArt}, nil
+}
+
+func (f *fakeCatalog) Recording(context.Context, string) (musicbrainz.Recording, error) {
+	return f.recording, f.err
+}
+
+func (f *fakeCatalog) RecordingReleases(_ context.Context, id string) ([]musicbrainz.Release, error) {
+	f.pagedRecordingID = id
+	return f.allReleases, nil
 }
 
 func (f *fakeCatalog) ArtistReleaseGroups(_ context.Context, _ string, types []string, _, _ int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error) {
@@ -279,5 +294,94 @@ func TestRequestedEditionMustBelongToTheRelease(t *testing.T) {
 	}
 	if _, err := NewService(&fakeCatalog{group: group}).GetRelease(context.Background(), releaseID, "deluxe"); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCoverIsTheRequestedEditionsOwnWhenItHasOne(t *testing.T) {
+	const editionID = "1834eae1-741b-3c03-9ca5-0df3decb43ea"
+	groupCover := "https://coverartarchive.org/release-group/" + releaseID + "/front-500"
+	editionCover := "https://coverartarchive.org/release/" + editionID + "/front-500"
+	for _, test := range []struct {
+		name      string
+		requested string
+		hasFront  bool
+		want      string
+	}{
+		{"own cover", editionID, true, editionCover},
+		{"no own cover", editionID, false, groupCover},
+		{"no edition requested", "", true, groupCover},
+	} {
+		catalog := &fakeCatalog{
+			group:    musicbrainz.ReleaseGroup{ID: releaseID, Releases: []musicbrainz.Release{{ID: editionID, Status: "Official"}}},
+			coverArt: musicbrainz.CoverArt{Front: test.hasFront},
+		}
+		release, err := NewService(catalog).GetRelease(context.Background(), releaseID, test.requested)
+		if err != nil || release.CoverArtUrl != test.want {
+			t.Errorf("%s: cover=%s err=%v", test.name, release.GetCoverArtUrl(), err)
+		}
+	}
+}
+
+func TestTrackListsEachReleaseOnceOfficialThenEarliest(t *testing.T) {
+	edition := func(group, status, date string) musicbrainz.Release {
+		return musicbrainz.Release{Status: status, ReleaseGroup: musicbrainz.ReleaseGroup{ID: group, FirstReleaseDate: date}}
+	}
+	catalog := &fakeCatalog{recording: musicbrainz.Recording{
+		ID: recordingID, Title: "Airbag", Length: 284400, FirstReleaseDate: "1997-05-21",
+		ArtistCredit: []musicbrainz.ArtistCredit{{Name: "Radiohead", Artist: musicbrainz.Artist{ID: artistID}}},
+		Releases: []musicbrainz.Release{
+			edition("bootleg", "Bootleg", "1990"),
+			edition("compilation", "Official", "2008"),
+			edition("album", "Promotion", "1997-05-21"),
+			edition("album", "Official", "1997-05-21"),
+		},
+	}}
+	track, err := NewService(catalog).GetTrack(context.Background(), recordingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if track.Id != recordingID || track.Title != "Airbag" || track.Duration.AsDuration().Milliseconds() != 284400 ||
+		track.ArtistCredits[0].ArtistId != artistID || track.FirstReleaseDate.GetYear() != 1997 {
+		t.Errorf("track = %v", track)
+	}
+	var ids []string
+	for _, release := range track.Releases {
+		ids = append(ids, release.Id)
+	}
+	if !slices.Equal(ids, []string{"album", "compilation", "bootleg"}) {
+		t.Errorf("releases = %v", ids)
+	}
+}
+
+func TestTrackReleasesArePagedOnlyWhenLookupIsCapped(t *testing.T) {
+	for _, count := range []int{1, musicbrainz.LookupReleasesCap} {
+		catalog := &fakeCatalog{
+			recording:   musicbrainz.Recording{ID: recordingID, Releases: make([]musicbrainz.Release, count)},
+			allReleases: []musicbrainz.Release{{ReleaseGroup: musicbrainz.ReleaseGroup{ID: "paged"}}},
+		}
+		track, err := NewService(catalog).GetTrack(context.Background(), recordingID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		capped := count == musicbrainz.LookupReleasesCap
+		if (catalog.pagedRecordingID == recordingID) != capped || (track.Releases[0].Id == "paged") != capped {
+			t.Errorf("count %d: paged=%q releases=%v", count, catalog.pagedRecordingID, track.Releases)
+		}
+	}
+}
+
+func TestTrackWithoutLengthOrReleases(t *testing.T) {
+	track, err := NewService(&fakeCatalog{recording: musicbrainz.Recording{ID: recordingID}}).GetTrack(context.Background(), recordingID)
+	if err != nil || track.Duration != nil || len(track.Releases) != 0 {
+		t.Fatalf("track=%v err=%v", track, err)
+	}
+}
+
+func TestTrackLookupErrors(t *testing.T) {
+	if _, err := NewService(&fakeCatalog{}).GetTrack(context.Background(), "airbag"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := NewService(&fakeCatalog{err: httpx.ErrNotFound}).GetTrack(context.Background(), recordingID); !errors.Is(err, httpx.ErrNotFound) {
+		t.Errorf("err = %v", err)
 	}
 }

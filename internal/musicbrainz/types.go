@@ -79,6 +79,11 @@ type Release struct {
 	LabelInfo      []LabelInfo    `json:"label-info"`
 	Media          []Medium       `json:"media"`
 	ReleaseGroup   ReleaseGroup   `json:"release-group"`
+	CoverArt       CoverArt       `json:"cover-art-archive"`
+}
+
+type CoverArt struct {
+	Front bool `json:"front"`
 }
 
 type LabelInfo struct {
@@ -108,10 +113,13 @@ type Track struct {
 }
 
 type Recording struct {
-	ID           string         `json:"id"`
-	Title        string         `json:"title"`
-	ArtistCredit []ArtistCredit `json:"artist-credit"`
-	Releases     []Release      `json:"releases"`
+	ID               string         `json:"id"`
+	Title            string         `json:"title"`
+	Disambiguation   string         `json:"disambiguation"`
+	Length           int64          `json:"length"`
+	FirstReleaseDate string         `json:"first-release-date"`
+	ArtistCredit     []ArtistCredit `json:"artist-credit"`
+	Releases         []Release      `json:"releases"`
 }
 
 type Page[T any] struct {
