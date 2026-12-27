@@ -10,6 +10,6 @@ func NewLiveService(userAgent string) *Service {
 	return NewService(
 		musicbrainz.New(musicbrainz.DefaultBaseURL, userAgent),
 		ListenBrainz{listenbrainz.New(listenbrainz.DefaultBaseURL, listenbrainz.DefaultLabsBaseURL, userAgent)},
-		Wikipedia{wikipedia.New(wikipedia.DefaultWikidataURL, wikipedia.DefaultWikipediaURL, userAgent)},
+		Wikipedia{wikipedia.New(wikipedia.DefaultWikidataURL, wikipedia.DefaultWikipediaURL, wikipedia.DefaultCommonsURL, userAgent)},
 	)
 }

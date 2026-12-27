@@ -300,8 +300,8 @@ func TestRequestedEditionMustBelongToTheRelease(t *testing.T) {
 
 func TestCoverIsTheRequestedEditionsOwnWhenItHasOne(t *testing.T) {
 	const editionID = "1834eae1-741b-3c03-9ca5-0df3decb43ea"
-	groupCover := "https://coverartarchive.org/release-group/" + releaseID + "/front-500"
-	editionCover := "https://coverartarchive.org/release/" + editionID + "/front-500"
+	groupCover := "https://coverartarchive.org/release-group/" + releaseID + "/front-1200"
+	editionCover := "https://coverartarchive.org/release/" + editionID + "/front-1200"
 	for _, test := range []struct {
 		name      string
 		requested string

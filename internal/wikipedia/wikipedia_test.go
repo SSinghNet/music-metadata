@@ -19,14 +19,14 @@ func summaryFrom(t *testing.T, sitelinks, page string) (Summary, error, string) 
 		w.Write([]byte(page))
 	}))
 	defer srv.Close()
-	got, err := New(srv.URL+"/wikidata", srv.URL, "").Summary(context.Background(), "Q1")
+	got, err := New(srv.URL+"/wikidata", srv.URL, srv.URL+"/commons", "").Summary(context.Background(), "Q1")
 	return got, err, requested
 }
 
 func TestSummary(t *testing.T) {
 	got, err, path := summaryFrom(t, `{"enwiki":{"title":"AC/DC (band)"}}`,
 		`{"type":"standard","extract":"AC/DC are a band.","content_urls":{"desktop":{"page":"https://en.wikipedia.org/wiki/AC/DC"}},"originalimage":{"source":"https://img"}}`)
-	if err != nil || got.Text != "AC/DC are a band." || got.ImageURL != "https://img" || got.PageURL == "" {
+	if err != nil || got.Text != "AC/DC are a band." || got.OriginalImage != "https://img" || got.PageURL == "" {
 		t.Fatalf("got=%+v err=%v", got, err)
 	}
 	if path != "/page/summary/AC%2FDC_%28band%29" {

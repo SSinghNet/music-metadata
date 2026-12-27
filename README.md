@@ -54,4 +54,5 @@ go run ./cmd/musicmetadata -query "Radiohead"
 | MusicBrainz names, dates, credits, links | CC0 |
 | MusicBrainz genres and ratings | CC BY-NC-SA 3.0: non-commercial, with credit |
 | Wikipedia `bio` and `description` | CC BY-SA 4.0: show `source_url` |
-| `image_url` and cover art | Varies by image |
+| `image_url` | Varies by image: show `image_credit` |
+| Cover art | Varies by image |

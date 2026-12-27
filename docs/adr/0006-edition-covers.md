@@ -15,5 +15,6 @@ Accepted, 2026-12-27.
 
 ## Consequences
 
+- Addresses ask for the 1200 pixel version. It existed for all 14 covers checked on 2026-12-27, and originals can be over 10 MB.
 - No extra request is needed, because MusicBrainz reports the cover in the edition lookup.
 - An edition without a front cover shows the release group's, which can be the original's.
