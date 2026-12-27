@@ -91,26 +91,33 @@ func (s *Service) Search(ctx context.Context, req *pb.SearchRequest) (*pb.Search
 		}
 	}
 
-	resp := &pb.SearchResponse{}
+	var artists musicbrainz.Page[musicbrainz.Artist]
+	var releases musicbrainz.Page[musicbrainz.ReleaseGroup]
+	group, groupCtx := errgroup.WithContext(ctx)
 	if wantArtists {
-		page, err := s.catalog.SearchArtists(ctx, req.GetQuery(), limit, offset)
-		if err != nil {
-			return nil, err
-		}
-		resp.TotalArtists = int32(page.Total)
-		for _, a := range page.Items {
-			resp.Artists = append(resp.Artists, artistSummary(a))
-		}
+		group.Go(func() error {
+			var err error
+			artists, err = s.catalog.SearchArtists(groupCtx, req.GetQuery(), limit, offset)
+			return err
+		})
 	}
 	if wantReleases {
-		page, err := s.catalog.SearchReleaseGroups(ctx, req.GetQuery(), limit, offset)
-		if err != nil {
-			return nil, err
-		}
-		resp.TotalReleases = int32(page.Total)
-		for _, rg := range page.Items {
-			resp.Releases = append(resp.Releases, releaseSummary(rg))
-		}
+		group.Go(func() error {
+			var err error
+			releases, err = s.catalog.SearchReleaseGroups(groupCtx, req.GetQuery(), limit, offset)
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return nil, err
+	}
+
+	resp := &pb.SearchResponse{TotalArtists: int32(artists.Total), TotalReleases: int32(releases.Total)}
+	for _, a := range artists.Items {
+		resp.Artists = append(resp.Artists, artistSummary(a))
+	}
+	for _, rg := range releases.Items {
+		resp.Releases = append(resp.Releases, releaseSummary(rg))
 	}
 	resp.NextPageToken = nextPageToken(limit, offset, int(max(resp.TotalArtists, resp.TotalReleases)))
 	return resp, nil
@@ -306,6 +313,9 @@ func collect[T proto.Message](ctx context.Context, extras []Extra, into T, fetch
 }
 
 func share[T any](ctx context.Context, group *singleflight.Group, key string, fetch func(context.Context) (T, error)) (T, error) {
+	if httpx.IsBackground(ctx) {
+		key = "background/" + key
+	}
 	results := group.DoChan(key, func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lookupTimeout)
 		defer cancel()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health"
 	"google.golang.org/grpc/health/grpc_health_v1"
+	grpcmetadata "google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -21,7 +23,11 @@ import (
 	"github.com/SSinghNet/music-metadata/internal/metadata"
 )
 
-const defaultDeadline = 30 * time.Second
+const (
+	defaultDeadline    = 30 * time.Second
+	priorityKey        = "music-priority"
+	backgroundPriority = "background"
+)
 
 type Service interface {
 	Search(context.Context, *pb.SearchRequest) (*pb.SearchResponse, error)
@@ -97,6 +103,9 @@ func intercept(ctx context.Context, req any, info *grpc.UnaryServerInfo, next gr
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, defaultDeadline)
 		defer cancel()
+	}
+	if slices.Contains(grpcmetadata.ValueFromIncomingContext(ctx, priorityKey), backgroundPriority) {
+		ctx = httpx.WithBackground(ctx)
 	}
 	resp, err := next(ctx, req)
 	if err != nil {

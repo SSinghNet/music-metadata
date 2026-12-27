@@ -29,6 +29,8 @@ curl -X POST localhost:8081/v1/releases:match -d '{
 }'
 ```
 
+Calls that nobody is waiting for, such as imports, should send the gRPC metadata key `music-priority: background`. While both kinds wait for an upstream's rate limit, all other calls go first. Any other value, or no key, means a person is waiting.
+
 `GET /healthz` reports health. There is also a CLI:
 
 ```sh
@@ -45,7 +47,7 @@ go run ./cmd/musicmetadata -query "Radiohead"
 - `match` is also empty when two releases fit equally well. Both are in `candidates`.
 - `unavailable_sources` lists optional sources that failed. Fetch again later to fill the gaps.
 - `cover_art_url` is not checked and can return 404. With an `edition_id`, it is that edition's own cover if MusicBrainz lists one, and otherwise the release's.
-- MusicBrainz allows 1 request per second per IP and drops searches when it is busy. Use deadlines of about 30 seconds, keep concurrency low, and retry `UNAVAILABLE`. Run one instance per IP.
+- MusicBrainz allows 1 request per second per IP and drops searches when it is busy. Use deadlines of about 30 seconds, keep concurrency low, and retry `UNAVAILABLE` and `DEADLINE_EXCEEDED`. Run one instance per IP.
 
 ## Licences
 

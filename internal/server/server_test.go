@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	grpcmetadata "google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
@@ -28,10 +29,13 @@ type fakeService struct {
 	search  *pb.SearchRequest
 	match   *pb.MatchReleaseRequest
 	expires bool
+
+	background bool
 }
 
 func (f *fakeService) Search(ctx context.Context, req *pb.SearchRequest) (*pb.SearchResponse, error) {
 	_, f.expires = ctx.Deadline()
+	f.background = httpx.IsBackground(ctx)
 	f.search = req
 	return &pb.SearchResponse{TotalArtists: 1}, f.err
 }
@@ -83,6 +87,34 @@ func TestErrorCodes(t *testing.T) {
 		if status.Code(got) != want {
 			t.Errorf("%v: code = %v, want %v", err, status.Code(got), want)
 		}
+	}
+}
+
+func TestOnlyTheBackgroundKeyMakesACallBackground(t *testing.T) {
+	service := &fakeService{}
+	client, url := start(t, service)
+	for name, test := range map[string]struct {
+		pairs []string
+		want  bool
+	}{
+		"background":  {[]string{"music-priority", "background"}, true},
+		"no key":      {nil, false},
+		"interactive": {[]string{"music-priority", "interactive"}, false},
+		"unknown":     {[]string{"music-priority", "low"}, false},
+		"empty":       {[]string{"music-priority", ""}, false},
+		"other key":   {[]string{"priority", "background"}, false},
+	} {
+		ctx := grpcmetadata.AppendToOutgoingContext(t.Context(), test.pairs...)
+		if _, err := client.Search(ctx, &pb.SearchRequest{Query: "x"}); err != nil {
+			t.Fatal(err)
+		}
+		if service.background != test.want {
+			t.Errorf("%s: background = %v", name, service.background)
+		}
+	}
+	service.background = true
+	if code, _ := request(t, "GET", url+"/v1/search?query=x", ""); code != 200 || service.background {
+		t.Errorf("gateway: code = %d, background = %v", code, service.background)
 	}
 }
 

@@ -16,6 +16,9 @@ const (
 	DefaultBaseURL    = "https://musicbrainz.org/ws/2"
 	LookupReleasesCap = 25
 	MaxPageSize       = 100
+	requestInterval   = time.Second
+	callerDeadline    = 30 * time.Second
+	attempts          = int(callerDeadline / requestInterval)
 )
 
 type Client struct {
@@ -26,9 +29,9 @@ type Client struct {
 func New(baseURL, userAgent string) *Client {
 	return NewWithHTTP(baseURL, httpx.New(httpx.Options{
 		UserAgent: userAgent,
-		Interval:  time.Second,
+		Interval:  requestInterval,
 		Timeout:   15 * time.Second,
-		Attempts:  10,
+		Attempts:  attempts,
 		Backoff:   time.Second,
 	}))
 }
