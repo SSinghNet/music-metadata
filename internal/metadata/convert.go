@@ -208,11 +208,11 @@ func wikidataID(relations []musicbrainz.Relation) string {
 }
 
 func releaseCoverURL(releaseGroupID string) string {
-	return "https://coverartarchive.org/release-group/" + releaseGroupID + "/front-500"
+	return "https://coverartarchive.org/release-group/" + releaseGroupID + "/front-1200"
 }
 
 func editionCoverURL(editionID string) string {
-	return "https://coverartarchive.org/release/" + editionID + "/front-500"
+	return "https://coverartarchive.org/release/" + editionID + "/front-1200"
 }
 
 func artistType(name string) pb.ArtistType {

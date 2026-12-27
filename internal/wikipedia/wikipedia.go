@@ -12,24 +12,26 @@ import (
 const (
 	DefaultWikidataURL  = "https://www.wikidata.org/w/api.php"
 	DefaultWikipediaURL = "https://en.wikipedia.org/api/rest_v1"
+	DefaultCommonsURL   = "https://commons.wikimedia.org/w/api.php"
 	License             = "CC BY-SA 4.0"
 )
 
 type Summary struct {
-	Text     string
-	PageURL  string
-	ImageURL string
+	Text          string
+	PageURL       string
+	OriginalImage string
 }
 
 type Client struct {
-	wikidataURL, wikipediaURL string
-	http                      *httpx.Client
+	wikidataURL, wikipediaURL, commonsURL string
+	http                                  *httpx.Client
 }
 
-func New(wikidataURL, wikipediaURL, userAgent string) *Client {
+func New(wikidataURL, wikipediaURL, commonsURL, userAgent string) *Client {
 	return &Client{
 		wikidataURL:  wikidataURL,
 		wikipediaURL: wikipediaURL,
+		commonsURL:   commonsURL,
 		http: httpx.New(httpx.Options{
 			UserAgent: userAgent,
 			Interval:  300 * time.Millisecond,
@@ -66,9 +68,9 @@ func (c *Client) Summary(ctx context.Context, wikidataID string) (Summary, error
 		return Summary{}, nil
 	}
 	return Summary{
-		Text:     page.Extract,
-		PageURL:  page.ContentURLs.Desktop.Page,
-		ImageURL: page.OriginalImage.Source,
+		Text:          page.Extract,
+		PageURL:       page.ContentURLs.Desktop.Page,
+		OriginalImage: page.OriginalImage.Source,
 	}, nil
 }
 

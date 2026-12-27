@@ -58,7 +58,17 @@ func (Wikipedia) Source() pb.Source { return pb.Source_SOURCE_WIKIPEDIA }
 
 func (w Wikipedia) Artist(ctx context.Context, subject Subject) (*pb.Artist, error) {
 	summary, err := w.summary(ctx, subject)
-	return &pb.Artist{Bio: sourcedText(summary), ImageUrl: summary.ImageURL}, err
+	artist := &pb.Artist{Bio: sourcedText(summary)}
+	if err != nil {
+		return artist, err
+	}
+	image, err := w.Client.Image(ctx, summary.OriginalImage)
+	if err != nil || image == (wikipedia.Image{}) {
+		return artist, err
+	}
+	artist.ImageUrl = image.URL
+	artist.ImageCredit = &pb.ImageCredit{Author: image.Author, License: image.License, LicenseUrl: image.LicenseURL, SourceUrl: image.PageURL}
+	return artist, nil
 }
 
 func (w Wikipedia) Release(ctx context.Context, subject Subject) (*pb.Release, error) {
