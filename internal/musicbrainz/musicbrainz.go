@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/SSinghNet/music-metadata/internal/httpx"
 )
 
@@ -210,7 +212,7 @@ func (f ArtistFilter) clause() string {
 
 func Escape(text string) string {
 	var b strings.Builder
-	for _, r := range strings.ToLower(text) {
+	for _, r := range norm.NFC.String(strings.ToLower(text)) {
 		if strings.ContainsRune(`+-&|!(){}[]^"~*?:\/`, r) {
 			b.WriteByte('\\')
 		}

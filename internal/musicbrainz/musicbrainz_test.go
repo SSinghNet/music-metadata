@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/SSinghNet/music-metadata/internal/httpx"
@@ -30,6 +31,29 @@ func TestEscapeNeutralisesLuceneSyntax(t *testing.T) {
 	} {
 		if got := Escape(in); got != want {
 			t.Errorf("Escape(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestSearchesSendComposedAccents(t *testing.T) {
+	c, seen := recorded(t, `{}`)
+	ctx := context.Background()
+	decomposed := "Blo\u0301mi"
+	artists := ArtistFilter{Names: []string{decomposed}}
+	for name, search := range map[string]func() error{
+		"artists":        func() error { _, err := c.SearchArtists(ctx, decomposed, 1, 0); return err },
+		"release groups": func() error { _, err := c.SearchReleaseGroups(ctx, decomposed, 1, 0); return err },
+		"artist match":   func() error { _, err := c.FindArtists(ctx, decomposed); return err },
+		"album match":    func() error { _, err := c.FindReleaseGroups(ctx, decomposed, artists); return err },
+		"track match":    func() error { _, err := c.FindRecordings(ctx, decomposed, artists); return err },
+		"editions":       func() error { _, err := c.FindEditions(ctx, "x", decomposed); return err },
+	} {
+		if err := search(); err != nil {
+			t.Fatal(err)
+		}
+		query := seen.Query().Get("query")
+		if !strings.Contains(query, "bl\u00f3mi") || strings.Contains(query, "\u0301") {
+			t.Errorf("%s: query = %+q", name, query)
 		}
 	}
 }
