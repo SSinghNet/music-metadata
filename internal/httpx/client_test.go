@@ -49,6 +49,9 @@ func TestDoesNotRetryPermanentFailures(t *testing.T) {
 			if err == nil || calls.Load() != 1 {
 				t.Fatalf("err=%v calls=%d", err, calls.Load())
 			}
+			if IsRejected(err) == (name == "not found") {
+				t.Fatalf("rejected = %v for %v", IsRejected(err), err)
+			}
 			if errors.Is(err, ErrNotFound) != (name == "not found") {
 				t.Fatalf("unexpected error %v", err)
 			}

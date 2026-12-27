@@ -9,6 +9,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -141,6 +142,17 @@ func (c *Client) retryDelay(attempt int, err error) time.Duration {
 	}
 	delay += time.Duration(rand.Int64N(int64(c.opts.Backoff)/2 + 1))
 	return min(delay, maxRetryDelay)
+}
+
+func IsRejected(err error) bool {
+	if _, badBody := errors.AsType[*decodeError](err); badBody {
+		return true
+	}
+	status, ok := errors.AsType[*StatusError](err)
+	if !ok || status.Code < 400 || status.Code >= 500 {
+		return false
+	}
+	return !slices.Contains([]int{http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooManyRequests}, status.Code)
 }
 
 func retryable(err error) bool {

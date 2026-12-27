@@ -127,6 +127,9 @@ func toStatus(method string, err error) error {
 		return status.Error(codes.Canceled, "canceled")
 	case errors.Is(err, context.DeadlineExceeded):
 		return status.Error(codes.DeadlineExceeded, "deadline exceeded")
+	case httpx.IsRejected(err):
+		log.Printf("%s: %v", method, err)
+		return status.Error(codes.Internal, "metadata source rejected the lookup")
 	default:
 		log.Printf("%s: %v", method, err)
 		return status.Error(codes.Unavailable, "metadata source is unavailable")

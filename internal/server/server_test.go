@@ -75,13 +75,20 @@ func start(t *testing.T, service Service) (pb.MetadataServiceClient, string) {
 }
 
 func TestErrorCodes(t *testing.T) {
-	for want, err := range map[codes.Code]error{
-		codes.InvalidArgument:  fmt.Errorf("%w: bad", metadata.ErrInvalid),
-		codes.NotFound:         httpx.ErrNotFound,
-		codes.DeadlineExceeded: errors.Join(context.DeadlineExceeded, &httpx.StatusError{Code: 503}),
-		codes.Canceled:         context.Canceled,
-		codes.Unavailable:      &httpx.StatusError{Code: 503},
+	for _, test := range []struct {
+		want codes.Code
+		err  error
+	}{
+		{codes.InvalidArgument, fmt.Errorf("%w: bad", metadata.ErrInvalid)},
+		{codes.NotFound, httpx.ErrNotFound},
+		{codes.DeadlineExceeded, errors.Join(context.DeadlineExceeded, &httpx.StatusError{Code: 503})},
+		{codes.Canceled, context.Canceled},
+		{codes.Unavailable, &httpx.StatusError{Code: 503}},
+		{codes.Unavailable, &httpx.StatusError{Code: 429}},
+		{codes.Unavailable, &httpx.StatusError{Code: 403}},
+		{codes.Internal, &httpx.StatusError{Code: 400}},
 	} {
+		want, err := test.want, test.err
 		client, _ := start(t, &fakeService{err: err})
 		_, got := client.GetRelease(context.Background(), &pb.GetReleaseRequest{Id: "x"})
 		if status.Code(got) != want {
