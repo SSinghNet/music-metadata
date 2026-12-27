@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -119,6 +120,9 @@ func (c *Client) once(ctx context.Context, method, url string, body []byte, out 
 		return &StatusError{Host: req.URL.Host, Code: resp.StatusCode, RetryAfter: time.Duration(seconds) * time.Second}
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(out); err != nil {
+		if isPage := strings.Contains(resp.Header.Get("Content-Type"), "html"); isPage || !isBadJSON(err) {
+			return fmt.Errorf("read response from %s: %w", req.URL.Host, err)
+		}
 		return &decodeError{err}
 	}
 	return nil
@@ -142,6 +146,12 @@ func (c *Client) retryDelay(attempt int, err error) time.Duration {
 	}
 	delay += time.Duration(rand.Int64N(int64(c.opts.Backoff)/2 + 1))
 	return min(delay, maxRetryDelay)
+}
+
+func isBadJSON(err error) bool {
+	_, badSyntax := errors.AsType[*json.SyntaxError](err)
+	_, badType := errors.AsType[*json.UnmarshalTypeError](err)
+	return badSyntax || badType
 }
 
 func IsRejected(err error) bool {
