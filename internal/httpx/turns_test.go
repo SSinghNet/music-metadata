@@ -246,7 +246,7 @@ func TestDeadlineEstimateSkipsWaitersThatWillExpire(t *testing.T) {
 	})
 }
 
-func TestRetriesQueueAgainByPriorityWithoutHoldingATurn(t *testing.T) {
+func TestRetriesQueueAgainAndBackgroundCallsYieldToInteractiveOnes(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		u := &upstream{reply: func(name string, nth int) (int, http.Header) {
 			if nth == 1 && (name == "i1" || name == "b1") {
@@ -261,9 +261,9 @@ func TestRetriesQueueAgainByPriorityWithoutHoldingATurn(t *testing.T) {
 			calls = append(calls, call(background, c, name))
 		}
 		expectAllSucceed(t, calls...)
-		expectOrder(t, u, "b1", "i1", "b2", "i1", "b3", "b4", "b1")
+		expectOrder(t, u, "b1", "i1", "i1", "b2", "b3", "b4", "b1")
 		expectSpacing(t, u, 1500*time.Millisecond)
-		if last := u.sent[len(u.sent)-1].at; last != 9*time.Second {
+		if last := u.sent[len(u.sent)-1].at; last != 9500*time.Millisecond {
 			t.Errorf("a turn was lost: last call sent at %v", last)
 		}
 	})

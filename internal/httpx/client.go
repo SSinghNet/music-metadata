@@ -19,6 +19,7 @@ const (
 	DefaultUserAgent = "music-metadata/0.1 ( https://github.com/SSinghNet/music-metadata )"
 	maxResponseBytes = 16 << 20
 	maxRetryDelay    = 10 * time.Second
+	longestPause     = time.Hour
 )
 
 var ErrNotFound = errors.New("not found")
@@ -73,12 +74,11 @@ func (c *Client) Post(ctx context.Context, url string, in, out any) error {
 func (c *Client) do(ctx context.Context, method, url string, body []byte, out any) error {
 	var err error
 	for attempt := range c.opts.Attempts {
+		var delay time.Duration
 		if attempt > 0 {
-			if waitErr := sleep(ctx, c.retryDelay(attempt, err)); waitErr != nil {
-				return errors.Join(waitErr, err)
-			}
+			delay = c.retryDelay(attempt, err)
 		}
-		if waitErr := c.turns.wait(ctx); waitErr != nil {
+		if waitErr := c.turns.wait(ctx, delay); waitErr != nil {
 			return errors.Join(waitErr, err)
 		}
 		err = c.once(ctx, method, url, body, out)
@@ -111,13 +111,17 @@ func (c *Client) once(ctx context.Context, method, url string, body []byte, out 
 	}
 	defer resp.Body.Close()
 	c.recordRateHeaders(resp.Header)
+	c.turns.answered(resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable)
 
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
 		return ErrNotFound
 	case resp.StatusCode != http.StatusOK:
-		seconds, _ := strconv.Atoi(resp.Header.Get("Retry-After"))
-		return &StatusError{Host: req.URL.Host, Code: resp.StatusCode, RetryAfter: time.Duration(seconds) * time.Second}
+		wait := retryAfter(resp.Header.Get("Retry-After"))
+		if wait > maxRetryDelay {
+			c.turns.pause(wait)
+		}
+		return &StatusError{Host: req.URL.Host, Code: resp.StatusCode, RetryAfter: wait}
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(out); err != nil {
 		if isPage := strings.Contains(resp.Header.Get("Content-Type"), "html"); isPage || !isBadJSON(err) {
@@ -136,14 +140,26 @@ func (c *Client) recordRateHeaders(h http.Header) {
 	if err != nil {
 		return
 	}
-	c.turns.pause(time.Duration(seconds) * time.Second)
+	c.turns.pause(pauseOf(seconds))
+}
+
+func retryAfter(value string) time.Duration {
+	if at, err := http.ParseTime(value); err == nil {
+		return min(max(time.Until(at), 0), longestPause)
+	}
+	seconds, _ := strconv.Atoi(value)
+	return pauseOf(seconds)
+}
+
+func pauseOf(seconds int) time.Duration {
+	return time.Duration(min(max(seconds, 0), int(longestPause/time.Second))) * time.Second
 }
 
 func (c *Client) retryDelay(attempt int, err error) time.Duration {
-	delay := c.opts.Backoff << (attempt - 1)
 	if status, ok := errors.AsType[*StatusError](err); ok && status.RetryAfter > 0 {
-		delay = status.RetryAfter
+		return status.RetryAfter
 	}
+	delay := c.opts.Backoff << (attempt - 1)
 	delay += time.Duration(rand.Int64N(int64(c.opts.Backoff)/2 + 1))
 	return min(delay, maxRetryDelay)
 }
@@ -174,10 +190,6 @@ func retryable(err error) bool {
 	}
 	_, badBody := errors.AsType[*decodeError](err)
 	return !badBody
-}
-
-func sleep(ctx context.Context, d time.Duration) error {
-	return sleepUnlessWoken(ctx, d, nil)
 }
 
 func sleepUnlessWoken(ctx context.Context, d time.Duration, wake <-chan struct{}) error {
