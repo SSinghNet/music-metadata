@@ -133,6 +133,14 @@ func (c *Client) Recording(ctx context.Context, id string) (Recording, error) {
 }
 
 func (c *Client) RecordingReleases(ctx context.Context, recordingID string) ([]Release, error) {
+	return c.browseReleases(ctx, "recording", recordingID, "artist-credits release-groups")
+}
+
+func (c *Client) ReleaseGroupReleases(ctx context.Context, releaseGroupID string) ([]Release, error) {
+	return c.browseReleases(ctx, "release-group", releaseGroupID, "media")
+}
+
+func (c *Client) browseReleases(ctx context.Context, by, id, include string) ([]Release, error) {
 	var all []Release
 	for {
 		var page struct {
@@ -140,10 +148,10 @@ func (c *Client) RecordingReleases(ctx context.Context, recordingID string) ([]R
 			Releases []Release `json:"releases"`
 		}
 		err := c.get(ctx, "release", url.Values{
-			"recording": {recordingID},
-			"inc":       {"artist-credits release-groups"},
-			"limit":     {strconv.Itoa(MaxPageSize)},
-			"offset":    {strconv.Itoa(len(all))},
+			by:       {id},
+			"inc":    {include},
+			"limit":  {strconv.Itoa(MaxPageSize)},
+			"offset": {strconv.Itoa(len(all))},
 		}, &page)
 		if err != nil {
 			return nil, err

@@ -33,6 +33,7 @@ type Service interface {
 	Search(context.Context, *pb.SearchRequest) (*pb.SearchResponse, error)
 	GetArtist(ctx context.Context, id string) (*pb.Artist, error)
 	GetRelease(ctx context.Context, id, editionID string) (*pb.Release, error)
+	ListEditions(ctx context.Context, releaseID string) ([]*pb.EditionSummary, error)
 	GetTrack(ctx context.Context, id string) (*pb.Recording, error)
 	ListArtistReleases(context.Context, *pb.ListArtistReleasesRequest) (*pb.ListArtistReleasesResponse, error)
 	MatchRelease(context.Context, *pb.MatchReleaseRequest) (*pb.MatchReleaseResponse, error)
@@ -80,6 +81,14 @@ func (h *handler) GetRelease(ctx context.Context, req *pb.GetReleaseRequest) (*p
 		return nil, err
 	}
 	return &pb.GetReleaseResponse{Release: release}, nil
+}
+
+func (h *handler) ListEditions(ctx context.Context, req *pb.ListEditionsRequest) (*pb.ListEditionsResponse, error) {
+	editions, err := h.service.ListEditions(ctx, req.GetReleaseId())
+	if err != nil {
+		return nil, err
+	}
+	return &pb.ListEditionsResponse{Editions: editions}, nil
 }
 
 func (h *handler) GetTrack(ctx context.Context, req *pb.GetTrackRequest) (*pb.GetTrackResponse, error) {

@@ -46,6 +46,7 @@ type Catalog interface {
 	OfficialReleases(ctx context.Context, releaseGroupID string) ([]musicbrainz.Release, error)
 	Release(ctx context.Context, id string) (musicbrainz.Release, error)
 	Recording(ctx context.Context, id string) (musicbrainz.Recording, error)
+	ReleaseGroupReleases(ctx context.Context, releaseGroupID string) ([]musicbrainz.Release, error)
 	RecordingReleases(ctx context.Context, recordingID string) ([]musicbrainz.Release, error)
 	ArtistReleaseGroups(ctx context.Context, artistID string, types []string, limit, offset int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error)
 }
@@ -218,6 +219,17 @@ func (s *Service) GetRelease(ctx context.Context, rawID, rawEditionID string) (*
 		}
 		release.UnavailableSources = unavailable
 		return release, nil
+	})
+}
+
+func (s *Service) ListEditions(ctx context.Context, rawReleaseID string) ([]*pb.EditionSummary, error) {
+	id, err := parseID(rawReleaseID)
+	if err != nil {
+		return nil, err
+	}
+	return share(ctx, &s.inFlight, "editions/"+id, func(ctx context.Context) ([]*pb.EditionSummary, error) {
+		releases, err := s.catalog.ReleaseGroupReleases(ctx, id)
+		return editionSummaries(releases), err
 	})
 }
 

@@ -143,3 +143,18 @@ func TestRecordingReleasesFetchesEveryPage(t *testing.T) {
 		t.Fatalf("releases=%v requests=%d err=%v", releases, requests, err)
 	}
 }
+
+func TestReleaseGroupReleasesIncludeTheirMedia(t *testing.T) {
+	c, seen := recorded(t, `{"release-count":1,"releases":[{"id":"a","status":null,"country":null,"media":[{"position":1,"format":"CD","track-count":12},{"position":2,"format":null,"track-count":3}]}]}`)
+	releases, err := c.ReleaseGroupReleases(t.Context(), "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := seen.Query()
+	if seen.Path != "/release" || q.Get("release-group") != "x" || q.Get("inc") != "media" || q.Get("limit") != "100" || q.Has("status") {
+		t.Errorf("url = %s", seen)
+	}
+	if len(releases) != 1 || releases[0].Media[0].TrackCount != 12 || releases[0].Media[1].Format != "" || releases[0].Status != "" {
+		t.Errorf("releases = %+v", releases)
+	}
+}
