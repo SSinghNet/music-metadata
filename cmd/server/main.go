@@ -40,6 +40,8 @@ func main() {
 		Addr:              ":" + cmp.Or(os.Getenv("PORT"), "8081"),
 		Handler:           gateway,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
 	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

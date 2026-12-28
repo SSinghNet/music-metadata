@@ -183,3 +183,18 @@ func TestHTTPRoutes(t *testing.T) {
 		t.Errorf("missing track: %d", code)
 	}
 }
+
+func TestOversizedRequestsAreRejected(t *testing.T) {
+	service := &fakeService{}
+	client, url := start(t, service)
+	title := strings.Repeat("a", maxRequestBytes)
+	if _, err := client.MatchRelease(t.Context(), &pb.MatchReleaseRequest{Title: title}); status.Code(err) != codes.ResourceExhausted {
+		t.Errorf("grpc: %v", err)
+	}
+	if code, _ := request(t, "POST", url+"/v1/releases:match", `{"title":"`+title+`"}`); code != 400 {
+		t.Errorf("http: %d", code)
+	}
+	if service.match != nil {
+		t.Error("the service was called")
+	}
+}
