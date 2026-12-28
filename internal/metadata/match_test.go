@@ -385,3 +385,15 @@ func TestRequestedEditionSeparatesSelfTitledAlbums(t *testing.T) {
 		})
 	}
 }
+
+func TestDateWithoutADayIsTheMiddleOfItsMonth(t *testing.T) {
+	groups := []musicbrainz.ReleaseGroup{{ID: "1", Title: "Title", FirstReleaseDate: "2026-03", ArtistCredit: credit("Artist")}}
+	for _, day := range []int32{1, 28} {
+		resp := matchAlbum(t, groups, &pb.MatchReleaseRequest{
+			Title: "Title (Songs From Home)", Artists: []string{"Artist"}, ReferenceDate: &date.Date{Year: 2026, Month: 3, Day: day},
+		})
+		if resp.Match == nil {
+			t.Errorf("day %d: no match", day)
+		}
+	}
+}

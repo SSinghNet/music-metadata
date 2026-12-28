@@ -27,6 +27,7 @@ const (
 	defaultDeadline    = 30 * time.Second
 	priorityKey        = "music-priority"
 	backgroundPriority = "background"
+	maxRequestBytes    = 64 << 10
 )
 
 type Service interface {
@@ -45,7 +46,7 @@ type handler struct {
 }
 
 func NewGRPC(service Service) *grpc.Server {
-	srv := grpc.NewServer(grpc.UnaryInterceptor(intercept))
+	srv := grpc.NewServer(grpc.UnaryInterceptor(intercept), grpc.MaxRecvMsgSize(maxRequestBytes))
 	pb.RegisterMetadataServiceServer(srv, &handler{service: service})
 	grpc_health_v1.RegisterHealthServer(srv, health.NewServer())
 	reflection.Register(srv)
@@ -60,7 +61,7 @@ func NewGateway(ctx context.Context, conn *grpc.ClientConn) (http.Handler, error
 		}),
 		runtime.WithHealthzEndpoint(grpc_health_v1.NewHealthClient(conn)),
 	)
-	return mux, pb.RegisterMetadataServiceHandler(ctx, mux, conn)
+	return http.MaxBytesHandler(mux, maxRequestBytes), pb.RegisterMetadataServiceHandler(ctx, mux, conn)
 }
 
 func (h *handler) Search(ctx context.Context, req *pb.SearchRequest) (*pb.SearchResponse, error) {

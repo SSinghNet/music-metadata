@@ -15,4 +15,5 @@ This service has no database and no cache. Memory holds only rate limiter state 
 ## Consequences
 
 - Every sequential lookup calls the upstream APIs, so callers must store results.
+- A shared lookup stops when its last caller leaves, so an abandoned one uses no more requests.
 - The rate limiter is per process, and MusicBrainz limits by IP. Two instances on one IP would exceed the limit.

@@ -15,7 +15,6 @@ import (
 
 	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
 	"golang.org/x/sync/errgroup"
-	"golang.org/x/sync/singleflight"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/SSinghNet/music-metadata/internal/httpx"
@@ -24,7 +23,6 @@ import (
 
 const (
 	defaultPageSize = 25
-	lookupTimeout   = 30 * time.Second
 	extraTimeout    = 8 * time.Second
 )
 
@@ -65,7 +63,7 @@ type Extra interface {
 type Service struct {
 	catalog  Catalog
 	extras   []Extra
-	inFlight singleflight.Group
+	inFlight lookups
 }
 
 func NewService(catalog Catalog, extras ...Extra) *Service {
@@ -324,27 +322,6 @@ func collect[T proto.Message](ctx context.Context, extras []Extra, into T, fetch
 		}
 	}
 	return unavailable
-}
-
-func share[T any](ctx context.Context, group *singleflight.Group, key string, fetch func(context.Context) (T, error)) (T, error) {
-	if httpx.IsBackground(ctx) {
-		key = "background/" + key
-	}
-	results := group.DoChan(key, func() (any, error) {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lookupTimeout)
-		defer cancel()
-		return fetch(ctx)
-	})
-	var zero T
-	select {
-	case <-ctx.Done():
-		return zero, ctx.Err()
-	case result := <-results:
-		if result.Err != nil {
-			return zero, result.Err
-		}
-		return result.Val.(T), nil
-	}
 }
 
 func parseID(raw string) (string, error) {

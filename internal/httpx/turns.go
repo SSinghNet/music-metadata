@@ -9,7 +9,11 @@ import (
 	"time"
 )
 
-const untilWoken = time.Duration(math.MaxInt64)
+const (
+	untilWoken         = time.Duration(math.MaxInt64)
+	refusalsInARow     = 2
+	shiftAfterRefusals = 0.236
+)
 
 type turns struct {
 	interval time.Duration
@@ -19,10 +23,13 @@ type turns struct {
 	pausedUntil time.Time
 	interactive []*waiter
 	background  []*waiter
+	retrying    []*waiter
+	refusals    int
 }
 
 type waiter struct {
 	deadline time.Time
+	due      time.Time
 	wake     chan struct{}
 }
 
@@ -30,11 +37,20 @@ func (w *waiter) expiresBefore(at time.Time) bool {
 	return !w.deadline.IsZero() && w.deadline.Before(at)
 }
 
-func (t *turns) wait(ctx context.Context) error {
-	w := &waiter{wake: make(chan struct{}, 1)}
+func (t *turns) wait(ctx context.Context, delay time.Duration) error {
+	w := &waiter{wake: make(chan struct{}, 1), due: time.Now().Add(delay)}
 	w.deadline, _ = ctx.Deadline()
-	t.join(w, IsBackground(ctx))
+	if w.expiresBefore(w.due) {
+		return fmt.Errorf("%w: no retry before the deadline", context.DeadlineExceeded)
+	}
 	defer t.leave(w)
+	if delay > 0 && !IsBackground(ctx) {
+		t.announceRetry(w)
+	}
+	if err := sleepUnlessWoken(ctx, delay, nil); err != nil {
+		return err
+	}
+	t.join(w, IsBackground(ctx))
 
 	for {
 		delay, taken, err := t.take(ctx, w)
@@ -47,9 +63,17 @@ func (t *turns) wait(ctx context.Context) error {
 	}
 }
 
+func (t *turns) announceRetry(w *waiter) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.retrying = append(t.retrying, w)
+	slices.SortStableFunc(t.retrying, func(a, b *waiter) int { return a.due.Compare(b.due) })
+}
+
 func (t *turns) join(w *waiter, background bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.retrying = slices.DeleteFunc(t.retrying, func(other *waiter) bool { return other == w })
 	if background {
 		t.background = append(t.background, w)
 	} else {
@@ -67,6 +91,7 @@ func (t *turns) remove(w *waiter) {
 	isLeaving := func(other *waiter) bool { return other == w }
 	t.interactive = slices.DeleteFunc(t.interactive, isLeaving)
 	t.background = slices.DeleteFunc(t.background, isLeaving)
+	t.retrying = slices.DeleteFunc(t.retrying, isLeaving)
 	t.wakeFirst()
 }
 
@@ -94,14 +119,25 @@ func (t *turns) take(ctx context.Context, w *waiter) (delay time.Duration, taken
 
 func (t *turns) earliestTurn(w *waiter, now time.Time) time.Time {
 	turn := latest(now, t.next, t.pausedUntil)
-	for _, queue := range [][]*waiter{t.interactive, t.background} {
-		for _, ahead := range queue {
-			if ahead == w {
-				return turn
-			}
-			if !ahead.expiresBefore(turn) {
-				turn = turn.Add(t.interval)
-			}
+	for _, ahead := range t.interactive {
+		if ahead == w {
+			return turn
+		}
+		if !ahead.expiresBefore(turn) {
+			turn = turn.Add(t.interval)
+		}
+	}
+	for _, retry := range t.retrying {
+		if retry.due.Before(turn.Add(t.interval)) {
+			turn = latest(turn, retry.due).Add(t.interval)
+		}
+	}
+	for _, ahead := range t.background {
+		if ahead == w {
+			return turn
+		}
+		if !ahead.expiresBefore(turn) {
+			turn = turn.Add(t.interval)
 		}
 	}
 	return turn
@@ -120,8 +156,21 @@ func (t *turns) first() *waiter {
 func (t *turns) pause(d time.Duration) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.pausedUntil = time.Now().Add(d)
+	t.pausedUntil = latest(t.pausedUntil, time.Now().Add(d))
 	t.wakeFirst()
+}
+
+func (t *turns) answered(refused bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !refused {
+		t.refusals = 0
+		return
+	}
+	t.refusals++
+	if t.refusals >= refusalsInARow {
+		t.next = t.next.Add(time.Duration(shiftAfterRefusals * float64(t.interval)))
+	}
 }
 
 func (t *turns) wakeFirst() {
