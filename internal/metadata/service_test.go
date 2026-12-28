@@ -168,7 +168,7 @@ func TestInvalidIDIsRejected(t *testing.T) {
 }
 
 func TestEditionIsEarliestOfficialWithStableTie(t *testing.T) {
-	got := representative([]musicbrainz.Release{
+	got := representative("", []musicbrainz.Release{
 		{ID: "undated", Status: "Official"},
 		{ID: "bootleg", Status: "Bootleg", Date: "1990"},
 		{ID: "year", Status: "Official", Date: "1997"},
@@ -177,6 +177,25 @@ func TestEditionIsEarliestOfficialWithStableTie(t *testing.T) {
 	})
 	if got.ID != "a" {
 		t.Fatalf("edition = %s", got.ID)
+	}
+}
+
+func TestEditionHasTheReleasesOwnTitle(t *testing.T) {
+	japanese := musicbrainz.Release{ID: "japanese", Title: "アメリカで最低の男", Status: "Official", Date: "2026-12-16"}
+	original := musicbrainz.Release{ID: "original", Title: "Wor$t Man in America", Status: "Official", Date: "2027-02"}
+	bootleg := musicbrainz.Release{ID: "bootleg", Title: "wor$t man in america", Status: "Bootleg", Date: "2026-01"}
+	for _, test := range []struct {
+		name, title string
+		editions    []musicbrainz.Release
+		want        string
+	}{
+		{"a translated pressing came first", "wor$t man in america", []musicbrainz.Release{japanese, bootleg, original}, "original"},
+		{"the release itself is Japanese", "アメリカで最低の男", []musicbrainz.Release{original, japanese}, "japanese"},
+		{"no official pressing has the title", "Another Title", []musicbrainz.Release{original, bootleg, japanese}, "japanese"},
+	} {
+		if got := representative(test.title, test.editions); got.ID != test.want {
+			t.Errorf("%s: edition = %s, want %s", test.name, got.ID, test.want)
+		}
 	}
 }
 
