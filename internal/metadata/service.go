@@ -264,7 +264,7 @@ func (s *Service) edition(ctx context.Context, rg musicbrainz.ReleaseGroup, edit
 	if len(releases) == 0 {
 		return nil, nil
 	}
-	release, err := s.catalog.Release(ctx, representative(releases).ID)
+	release, err := s.catalog.Release(ctx, representative(rg.Title, releases).ID)
 	if errors.Is(err, httpx.ErrNotFound) {
 		return nil, nil
 	}
@@ -274,10 +274,12 @@ func (s *Service) edition(ctx context.Context, rg musicbrainz.ReleaseGroup, edit
 	return &release, nil
 }
 
-func representative(releases []musicbrainz.Release) musicbrainz.Release {
+func representative(title string, releases []musicbrainz.Release) musicbrainz.Release {
+	title = normalize(title)
 	return slices.MinFunc(releases, func(a, b musicbrainz.Release) int {
 		return cmp.Or(
 			trueFirst(a.Status == "Official", b.Status == "Official"),
+			trueFirst(normalize(a.Title) == title, normalize(b.Title) == title),
 			cmp.Compare(sortableDate(a.Date), sortableDate(b.Date)),
 			cmp.Compare(a.ID, b.ID),
 		)
