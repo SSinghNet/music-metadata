@@ -97,10 +97,11 @@ type Label struct {
 }
 
 type Medium struct {
-	Position int32   `json:"position"`
-	Format   string  `json:"format"`
-	Title    string  `json:"title"`
-	Tracks   []Track `json:"tracks"`
+	Position   int32   `json:"position"`
+	Format     string  `json:"format"`
+	TrackCount int32   `json:"track-count"`
+	Title      string  `json:"title"`
+	Tracks     []Track `json:"tracks"`
 }
 
 type Track struct {

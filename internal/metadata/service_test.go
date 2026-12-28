@@ -104,6 +104,10 @@ func (f *fakeCatalog) Recording(context.Context, string) (musicbrainz.Recording,
 	return f.recording, f.err
 }
 
+func (f *fakeCatalog) ReleaseGroupReleases(context.Context, string) ([]musicbrainz.Release, error) {
+	return f.group.Releases, f.err
+}
+
 func (f *fakeCatalog) RecordingReleases(_ context.Context, id string) ([]musicbrainz.Release, error) {
 	f.pagedRecordingID = id
 	return f.allReleases, nil
@@ -164,6 +168,43 @@ func TestInvalidIDIsRejected(t *testing.T) {
 		if _, err := s.GetRelease(context.Background(), id, ""); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%q: err = %v", id, err)
 		}
+	}
+}
+
+func TestListEditions(t *testing.T) {
+	cd, dvd, unknown := musicbrainz.Medium{Format: "CD", TrackCount: 12}, musicbrainz.Medium{Format: "DVD", TrackCount: 5}, musicbrainz.Medium{TrackCount: 1}
+	catalog := &fakeCatalog{group: musicbrainz.ReleaseGroup{Releases: []musicbrainz.Release{
+		{ID: "bootleg", Status: "Bootleg", Date: "1990", Media: []musicbrainz.Medium{unknown}},
+		{ID: "undated", Status: "Official"},
+		{ID: "deluxe", Title: "OK Computer", Disambiguation: "deluxe", Status: "Official", Date: "2009-03", Country: "GB", Media: []musicbrainz.Medium{cd, dvd, cd, unknown}},
+		{ID: "b", Status: "Official", Date: "1997-05-21"},
+		{ID: "a", Status: "Official", Date: "1997-05-21", Media: []musicbrainz.Medium{cd}},
+	}}}
+	s := NewService(catalog)
+	editions, err := s.ListEditions(t.Context(), releaseID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, edition := range editions {
+		ids = append(ids, edition.Id)
+	}
+	if !slices.Equal(ids, []string{"a", "b", "deluxe", "undated", "bootleg"}) {
+		t.Fatalf("editions = %v", ids)
+	}
+	if deluxe := editions[2]; deluxe.Title != "OK Computer" || deluxe.Disambiguation != "deluxe" || deluxe.Date.GetYear() != 2009 || deluxe.Date.GetMonth() != 3 ||
+		deluxe.Country != "GB" || deluxe.Status != "Official" || deluxe.Format != "2×CD + DVD" || deluxe.TrackCount != 30 {
+		t.Errorf("deluxe = %v", deluxe)
+	}
+	if editions[0].Format != "CD" || editions[3].Date != nil || editions[4].Format != "" || editions[4].TrackCount != 1 {
+		t.Errorf("editions = %v", editions)
+	}
+	if _, err := s.ListEditions(t.Context(), "nope"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("bad ID: err = %v", err)
+	}
+	catalog.err = httpx.ErrNotFound
+	if _, err := s.ListEditions(t.Context(), releaseID); !errors.Is(err, httpx.ErrNotFound) {
+		t.Errorf("missing release: err = %v", err)
 	}
 }
 

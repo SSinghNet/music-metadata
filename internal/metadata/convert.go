@@ -119,6 +119,53 @@ func editionMessage(r musicbrainz.Release) *pb.Edition {
 	return out
 }
 
+func editionSummaries(releases []musicbrainz.Release) []*pb.EditionSummary {
+	releases = slices.SortedFunc(slices.Values(releases), func(a, b musicbrainz.Release) int {
+		return cmp.Or(
+			trueFirst(a.Status == "Official", b.Status == "Official"),
+			cmp.Compare(sortableDate(a.Date), sortableDate(b.Date)),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
+	var out []*pb.EditionSummary
+	for _, r := range releases {
+		summary := &pb.EditionSummary{
+			Id:             r.ID,
+			Title:          r.Title,
+			Disambiguation: r.Disambiguation,
+			Date:           partialDate(r.Date),
+			Country:        r.Country,
+			Status:         r.Status,
+			Format:         combinedFormat(r.Media),
+		}
+		for _, m := range r.Media {
+			summary.TrackCount += m.TrackCount
+		}
+		out = append(out, summary)
+	}
+	return out
+}
+
+func combinedFormat(media []musicbrainz.Medium) string {
+	var formats []string
+	counts := map[string]int{}
+	for _, m := range media {
+		if m.Format == "" {
+			continue
+		}
+		if counts[m.Format] == 0 {
+			formats = append(formats, m.Format)
+		}
+		counts[m.Format]++
+	}
+	for i, format := range formats {
+		if count := counts[format]; count > 1 {
+			formats[i] = strconv.Itoa(count) + "×" + format
+		}
+	}
+	return strings.Join(formats, " + ")
+}
+
 func recordingMessage(r musicbrainz.Recording) *pb.Recording {
 	return &pb.Recording{
 		Id:               r.ID,
