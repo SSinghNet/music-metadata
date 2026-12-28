@@ -407,7 +407,10 @@ func distance(value string, reference *date.Date) time.Duration {
 }
 
 func midpoint(d *date.Date) time.Time {
-	month, day := cmp.Or(d.GetMonth(), 7), cmp.Or(d.GetDay(), 1)
+	month, day := d.GetMonth(), cmp.Or(d.GetDay(), 15)
+	if month == 0 {
+		month, day = 7, 1
+	}
 	return time.Date(int(d.GetYear()), time.Month(month), int(day), 0, 0, 0, 0, time.UTC)
 }
 
