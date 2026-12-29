@@ -147,6 +147,27 @@ func (f fakeExtra) Release(context.Context, Subject) (*pb.Release, error) {
 	return &pb.Release{ListeningStats: &pb.ListeningStats{ListenCount: 5}}, nil
 }
 
+func (f fakeExtra) Label(_ context.Context, subject Subject) (*pb.LabelDetails, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &pb.LabelDetails{Description: &pb.SourcedText{Text: "About " + subject.WikidataID}}, nil
+}
+
+func TestLabelIsDescribed(t *testing.T) {
+	wikidata := musicbrainz.Relation{Type: "wikidata"}
+	wikidata.URL.Resource = "https://www.wikidata.org/wiki/Q843402"
+	catalog := &fakeCatalog{label: musicbrainz.Label{ID: artistID, Name: "Sub Pop", Relations: []musicbrainz.Relation{wikidata}}}
+	label, err := NewService(catalog, ListenBrainz{}, fakeExtra{source: pb.Source_SOURCE_WIKIPEDIA}).GetLabel(t.Context(), artistID)
+	if err != nil || label.GetDescription().GetText() != "About Q843402" || len(label.GetUnavailableSources()) != 0 {
+		t.Errorf("label = %v, %v", label, err)
+	}
+	label, err = NewService(catalog, fakeExtra{source: pb.Source_SOURCE_WIKIPEDIA, err: errors.New("down")}).GetLabel(t.Context(), artistID)
+	if err != nil || label.GetName() != "Sub Pop" || !slices.Equal(label.GetUnavailableSources(), []pb.Source{pb.Source_SOURCE_WIKIPEDIA}) {
+		t.Errorf("label without Wikipedia = %v, %v", label, err)
+	}
+}
+
 func TestFailedExtraIsReportedAndOthersAreKept(t *testing.T) {
 	s := NewService(&fakeCatalog{},
 		fakeExtra{source: pb.Source_SOURCE_LISTENBRAINZ},

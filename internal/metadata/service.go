@@ -59,6 +59,7 @@ type Extra interface {
 	Source() pb.Source
 	Artist(ctx context.Context, subject Subject) (*pb.Artist, error)
 	Release(ctx context.Context, subject Subject) (*pb.Release, error)
+	Label(ctx context.Context, subject Subject) (*pb.LabelDetails, error)
 }
 
 type Service struct {
@@ -184,7 +185,12 @@ func (s *Service) GetLabel(ctx context.Context, rawID string) (*pb.LabelDetails,
 		if err != nil {
 			return nil, err
 		}
-		return labelMessage(source), nil
+		label := labelMessage(source)
+		subject := Subject{ID: source.ID, WikidataID: wikidataID(source.Relations)}
+		label.UnavailableSources = collect(ctx, s.extras, label, func(ctx context.Context, e Extra) (*pb.LabelDetails, error) {
+			return e.Label(ctx, subject)
+		})
+		return label, nil
 	})
 }
 

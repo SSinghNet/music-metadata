@@ -1,5 +1,5 @@
-github.com/SSinghNet/music-contracts v0.21.0 h1:RRLZEMvP7ORJKp0hPJwj/QR0I7bkSwKnE/s1UaJlzWw=
-github.com/SSinghNet/music-contracts v0.21.0/go.mod h1:n2aH51qWjVgaUBks8nq7Q0QnaNm6PEz5lmXj4Ef/xHA=
+github.com/SSinghNet/music-contracts v0.22.0 h1:FGhcMW1w22Hfbhis25Mi21Hp3bWg5+NP+g/dIRGeEeI=
+github.com/SSinghNet/music-contracts v0.22.0/go.mod h1:n2aH51qWjVgaUBks8nq7Q0QnaNm6PEz5lmXj4Ef/xHA=
 github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
 github.com/golang/protobuf v1.5.4/go.mod h1:lnTiLA8Wa4RWRcIUkrtSVa5nRhsEGBg48fD6rSs7xps=
 github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
