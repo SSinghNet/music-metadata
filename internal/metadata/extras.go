@@ -45,6 +45,8 @@ func (l ListenBrainz) Release(ctx context.Context, subject Subject) (*pb.Release
 	return &pb.Release{ListeningStats: listeningStats(popularity)}, err
 }
 
+func (ListenBrainz) Label(context.Context, Subject) (*pb.LabelDetails, error) { return nil, nil }
+
 func listeningStats(p listenbrainz.Popularity) *pb.ListeningStats {
 	if p.ListenCount == nil || p.ListenerCount == nil {
 		return nil
@@ -74,6 +76,11 @@ func (w Wikipedia) Artist(ctx context.Context, subject Subject) (*pb.Artist, err
 func (w Wikipedia) Release(ctx context.Context, subject Subject) (*pb.Release, error) {
 	summary, err := w.summary(ctx, subject)
 	return &pb.Release{Description: sourcedText(summary)}, err
+}
+
+func (w Wikipedia) Label(ctx context.Context, subject Subject) (*pb.LabelDetails, error) {
+	summary, err := w.summary(ctx, subject)
+	return &pb.LabelDetails{Description: sourcedText(summary)}, err
 }
 
 func (w Wikipedia) summary(ctx context.Context, subject Subject) (wikipedia.Summary, error) {
