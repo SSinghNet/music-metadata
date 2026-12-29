@@ -11,6 +11,9 @@ import (
 
 	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
 
+	"google.golang.org/genproto/googleapis/type/date"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/SSinghNet/music-metadata/internal/httpx"
 	"github.com/SSinghNet/music-metadata/internal/musicbrainz"
 )
@@ -37,6 +40,7 @@ type fakeCatalog struct {
 	editionsByGroup  map[string][]musicbrainz.Release
 	editionLookups   int
 	artistLookups    int
+	label            musicbrainz.Label
 	err              error
 	block            chan struct{}
 	groupLookups     atomic.Int32
@@ -81,6 +85,10 @@ func (f *fakeCatalog) FindRecordings(context.Context, string, musicbrainz.Artist
 
 func (f *fakeCatalog) Artist(_ context.Context, id string) (musicbrainz.Artist, error) {
 	return musicbrainz.Artist{ID: id, Name: "Radiohead"}, f.err
+}
+
+func (f *fakeCatalog) Label(context.Context, string) (musicbrainz.Label, error) {
+	return f.label, f.err
 }
 
 func (f *fakeCatalog) ReleaseGroup(context.Context, string) (musicbrainz.ReleaseGroup, error) {
@@ -168,6 +176,37 @@ func TestInvalidIDIsRejected(t *testing.T) {
 		if _, err := s.GetRelease(context.Background(), id, ""); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%q: err = %v", id, err)
 		}
+	}
+}
+
+func TestLabelNamesItsCurrentOwnersOnce(t *testing.T) {
+	relation := func(kind, direction, id string, ended bool) musicbrainz.Relation {
+		return musicbrainz.Relation{Type: kind, Direction: direction, Ended: ended, Label: &musicbrainz.Label{ID: id, Name: "Label " + id}}
+	}
+	site := musicbrainz.Relation{Type: "official site", Direction: "forward"}
+	site.URL.Resource = "https://example.com"
+	s := NewService(&fakeCatalog{label: musicbrainz.Label{
+		ID: artistID, Name: "Republic Records", Country: "US", LifeSpan: musicbrainz.LifeSpan{Begin: "1994-08-02"},
+		Relations: []musicbrainz.Relation{
+			relation("label ownership", "backward", "former", true), relation("label ownership", "forward", "owned", false),
+			relation("label distribution", "backward", "distributor", false), relation("label ownership", "backward", "first", false),
+			relation("label ownership", "backward", "first", false), relation("label ownership", "backward", "second", false), site,
+		},
+	}})
+	got, err := s.GetLabel(t.Context(), artistID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &pb.LabelDetails{
+		Id: artistID, Name: "Republic Records", Country: "US", BeginDate: &date.Date{Year: 1994, Month: 8, Day: 2},
+		Links:   []*pb.Link{{Type: "official site", Url: "https://example.com"}},
+		Parents: []*pb.LabelRef{{Id: "first", Name: "Label first"}, {Id: "second", Name: "Label second"}},
+	}
+	if !proto.Equal(got, want) {
+		t.Errorf("label = %v, want %v", got, want)
+	}
+	if _, err := s.GetLabel(t.Context(), "republic"); !errors.Is(err, ErrInvalid) {
+		t.Errorf("err = %v", err)
 	}
 }
 

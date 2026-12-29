@@ -84,6 +84,21 @@ func TestReleaseParsesTracksAndNullLabel(t *testing.T) {
 	}
 }
 
+func TestLabelParsesItsRelations(t *testing.T) {
+	c, seen := recorded(t, `{"id":"e0ecd909-0477-485f-80dc-3c27ea4837ca","name":"Republic Records","country":"US","life-span":{"begin":"1994-08-02","end":null,"ended":false},"relations":[{"type":"label ownership","direction":"backward","begin":null,"end":null,"ended":false,"label":{"id":"b1","name":"UMG Recordings, Inc."}},{"type":"official site","direction":"forward","ended":false,"url":{"resource":"https://www.republicrecords.com/"}}]}`)
+	label, err := c.Label(t.Context(), "e0ecd909-0477-485f-80dc-3c27ea4837ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seen.Path != "/label/e0ecd909-0477-485f-80dc-3c27ea4837ca" || seen.Query().Get("inc") != "label-rels url-rels" {
+		t.Errorf("url = %s", seen)
+	}
+	owner, site := label.Relations[0], label.Relations[1]
+	if label.Country != "US" || label.LifeSpan.Begin != "1994-08-02" || owner.Direction != "backward" || owner.Label.Name != "UMG Recordings, Inc." || site.Label != nil || site.URL.Resource == "" {
+		t.Errorf("label = %+v", label)
+	}
+}
+
 func TestArtistReleaseGroupsFiltersByType(t *testing.T) {
 	c, seen := recorded(t, `{"release-group-count":418,"release-groups":[{"title":"The Bends"}]}`)
 	page, err := c.ArtistReleaseGroups(context.Background(), "a74b1b7f-71a5-4011-9441-d0b5e4122711", []string{"album", "ep"}, 25, 0)

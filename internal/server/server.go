@@ -33,6 +33,7 @@ const (
 type Service interface {
 	Search(context.Context, *pb.SearchRequest) (*pb.SearchResponse, error)
 	GetArtist(ctx context.Context, id string) (*pb.Artist, error)
+	GetLabel(ctx context.Context, id string) (*pb.LabelDetails, error)
 	GetRelease(ctx context.Context, id, editionID string) (*pb.Release, error)
 	ListEditions(ctx context.Context, releaseID string) ([]*pb.EditionSummary, error)
 	GetTrack(ctx context.Context, id string) (*pb.Recording, error)
@@ -74,6 +75,14 @@ func (h *handler) GetArtist(ctx context.Context, req *pb.GetArtistRequest) (*pb.
 		return nil, err
 	}
 	return &pb.GetArtistResponse{Artist: artist}, nil
+}
+
+func (h *handler) GetLabel(ctx context.Context, req *pb.GetLabelRequest) (*pb.GetLabelResponse, error) {
+	label, err := h.service.GetLabel(ctx, req.GetId())
+	if err != nil {
+		return nil, err
+	}
+	return &pb.GetLabelResponse{Label: label}, nil
 }
 
 func (h *handler) GetRelease(ctx context.Context, req *pb.GetReleaseRequest) (*pb.GetReleaseResponse, error) {
