@@ -58,6 +58,31 @@ func artistSummary(a musicbrainz.Artist) *pb.ArtistSummary {
 	}
 }
 
+func labelMessage(l musicbrainz.Label) *pb.LabelDetails {
+	return &pb.LabelDetails{
+		Id:        l.ID,
+		Name:      l.Name,
+		Country:   l.Country,
+		BeginDate: partialDate(l.LifeSpan.Begin),
+		EndDate:   partialDate(l.LifeSpan.End),
+		Ended:     l.LifeSpan.Ended,
+		Links:     links(l.Relations),
+		Parents:   currentOwners(l.Relations),
+	}
+}
+
+func currentOwners(relations []musicbrainz.Relation) []*pb.LabelRef {
+	var out []*pb.LabelRef
+	for _, r := range relations {
+		owned := r.Type == "label ownership" && r.Direction == "backward"
+		if !owned || r.Ended || r.Label == nil || slices.ContainsFunc(out, func(known *pb.LabelRef) bool { return known.GetId() == r.Label.ID }) {
+			continue
+		}
+		out = append(out, &pb.LabelRef{Id: r.Label.ID, Name: r.Label.Name})
+	}
+	return out
+}
+
 func releaseMessage(rg musicbrainz.ReleaseGroup) *pb.Release {
 	return &pb.Release{
 		Id:               rg.ID,

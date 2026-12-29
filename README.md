@@ -17,6 +17,7 @@ gRPC listens on `GRPC_PORT` (9090) and HTTP on `PORT` (8081). Set `USER_AGENT` t
 | `GET /v1/search?query=radiohead` | `Search` |
 | `GET /v1/artists/{id}` | `GetArtist` |
 | `GET /v1/artists/{id}/releases?types=RELEASE_TYPE_ALBUM` | `ListArtistReleases` |
+| `GET /v1/labels/{id}` | `GetLabel` |
 | `GET /v1/releases/{id}` | `GetRelease` |
 | `GET /v1/releases/{id}/editions` | `ListEditions` |
 | `GET /v1/tracks/{id}` | `GetTrack` |

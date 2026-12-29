@@ -99,6 +99,12 @@ func (c *Client) Artist(ctx context.Context, id string) (Artist, error) {
 	return out, err
 }
 
+func (c *Client) Label(ctx context.Context, id string) (Label, error) {
+	var out Label
+	err := c.get(ctx, "label/"+url.PathEscape(id), url.Values{"inc": {"label-rels url-rels"}}, &out)
+	return out, err
+}
+
 func (c *Client) ReleaseGroup(ctx context.Context, id string) (ReleaseGroup, error) {
 	var out ReleaseGroup
 	params := url.Values{"inc": {"artist-credits releases genres ratings url-rels"}}

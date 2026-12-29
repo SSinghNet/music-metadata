@@ -41,8 +41,11 @@ type Rating struct {
 }
 
 type Relation struct {
-	Type string `json:"type"`
-	URL  struct {
+	Type      string `json:"type"`
+	Direction string `json:"direction"`
+	Ended     bool   `json:"ended"`
+	Label     *Label `json:"label"`
+	URL       struct {
 		Resource string `json:"resource"`
 	} `json:"url"`
 }
@@ -92,8 +95,11 @@ type LabelInfo struct {
 }
 
 type Label struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID        string     `json:"id"`
+	Name      string     `json:"name"`
+	Country   string     `json:"country"`
+	LifeSpan  LifeSpan   `json:"life-span"`
+	Relations []Relation `json:"relations"`
 }
 
 type Medium struct {

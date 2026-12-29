@@ -40,6 +40,7 @@ type Catalog interface {
 	FindEditions(ctx context.Context, releaseGroupID, note string) ([]musicbrainz.Release, error)
 	FindRecordings(ctx context.Context, title string, artists musicbrainz.ArtistFilter) ([]musicbrainz.Recording, error)
 	Artist(ctx context.Context, id string) (musicbrainz.Artist, error)
+	Label(ctx context.Context, id string) (musicbrainz.Label, error)
 	ReleaseGroup(ctx context.Context, id string) (musicbrainz.ReleaseGroup, error)
 	OfficialReleases(ctx context.Context, releaseGroupID string) ([]musicbrainz.Release, error)
 	Release(ctx context.Context, id string) (musicbrainz.Release, error)
@@ -170,6 +171,20 @@ func (s *Service) GetArtist(ctx context.Context, rawID string) (*pb.Artist, erro
 			return e.Artist(ctx, subject)
 		})
 		return artist, nil
+	})
+}
+
+func (s *Service) GetLabel(ctx context.Context, rawID string) (*pb.LabelDetails, error) {
+	id, err := parseID(rawID)
+	if err != nil {
+		return nil, err
+	}
+	return share(ctx, &s.inFlight, "label/"+id, func(ctx context.Context) (*pb.LabelDetails, error) {
+		source, err := s.catalog.Label(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return labelMessage(source), nil
 	})
 }
 

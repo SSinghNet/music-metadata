@@ -40,6 +40,10 @@ func (f *fakeService) Search(ctx context.Context, req *pb.SearchRequest) (*pb.Se
 	return &pb.SearchResponse{TotalArtists: 1}, f.err
 }
 
+func (f *fakeService) GetLabel(_ context.Context, id string) (*pb.LabelDetails, error) {
+	return &pb.LabelDetails{Id: id}, f.err
+}
+
 func (f *fakeService) GetRelease(_ context.Context, id, editionID string) (*pb.Release, error) {
 	return &pb.Release{Id: id, Edition: &pb.Edition{Id: editionID}}, f.err
 }
@@ -165,6 +169,9 @@ func TestHTTPRoutes(t *testing.T) {
 	if code, body = request(t, "GET", url+"/v1/tracks/ghi", ""); code != 200 || !strings.Contains(body, `"ghi"`) {
 		t.Errorf("track: %d %s", code, body)
 	}
+	if code, body = request(t, "GET", url+"/v1/labels/jkl", ""); code != 200 || !strings.Contains(body, `"jkl"`) {
+		t.Errorf("label: %d %s", code, body)
+	}
 	code, body = request(t, "POST", url+"/v1/releases:match", `{"title":"Igor","artists":["Tyler, The Creator"],"kind":"RELEASE_KIND_ALBUM"}`)
 	if code != 200 || service.match.GetTitle() != "Igor" {
 		t.Errorf("match: %d %s", code, body)
@@ -181,6 +188,9 @@ func TestHTTPRoutes(t *testing.T) {
 	}
 	if code, _ = request(t, "GET", url+"/v1/tracks/ghi", ""); code != 404 {
 		t.Errorf("missing track: %d", code)
+	}
+	if code, _ = request(t, "GET", url+"/v1/labels/jkl", ""); code != 404 {
+		t.Errorf("missing label: %d", code)
 	}
 }
 
