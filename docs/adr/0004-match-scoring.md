@@ -12,15 +12,17 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 
 - Confidence is title similarity times artist similarity, from edit distance on normalized text. A match needs 0.8.
 - Titles with different numbers score at most 0.5, so "Vol. 1" does not match "Vol. 2".
-- Edition words at the end of a title, "(feat. X)", and the articles "a" and "the" are ignored at a small cost. Ignored edition words are reported, as described in ADR 5.
+- Edition words at the end of a title, "(feat. X)", and the articles "a" and "the" are ignored at a small cost. "The" in an artist name is too. Ignored edition words are reported, as described in ADR 5.
 - "Self-titled" and "s/t" are read as the artist's name.
-- "OST" and "Original Motion Picture Soundtrack" are read as "soundtrack". A score stays different from a soundtrack.
+- "OST" and "Original Motion Picture Soundtrack" are read as "soundtrack". A score stays different from a soundtrack. If both titles have such wording, only the rest of the titles is compared, at a small cost if the wording differs.
 - A credited artist before a colon at the start of a title is ignored at a small cost.
 - Any other bracketed text in a scraped title is ignored, for a score of 0.85, only if the release is within 14 days of `reference_date` and the text does not name another version, such as remixes, live or a volume.
+- A subtitle after a colon in a scraped title is ignored under the same conditions and for the same score.
+- The search also looks for the title written as one word, so "Harbor Light" finds "Harborlight".
 - Artists are compared one by one and as one joined string, because scraped names can be split or joined wrongly.
 - A single scores lower when an album was requested.
 - Equal albums are ordered by fewest secondary types, then distance from `reference_date`.
-- A MusicBrainz title or artist name that starts with the whole scraped one scores 0.85, but only if the release date is known to the month and within 90 days of `reference_date`. Titles of live, remix, DJ-mix and demo releases are excluded. If two longer titles tie, there is no match.
+- A MusicBrainz title or artist name that starts with the whole scraped one scores 0.85, but only if the release date is known to the month and within 90 days of `reference_date`. Titles of live, remix, DJ-mix and demo releases are excluded. If two longer titles tie, there is no match. There is none either if one of the excluded releases has the same longer title, artist and date range.
 - Bracketed notes in scraped artist names are ignored at a small cost.
 - Spellings such as "V/A" and "Various" are read as "Various Artists".
 - If nothing matches by name, artists are looked up by name, alias and sort name, and the search is repeated with their IDs.
@@ -33,4 +35,5 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 - A live track released only on a live album is not matched.
 - Without `reference_date`, releases with the same title and artist cannot be told apart, and longer titles are not accepted.
 - An unmatched release costs extra requests for the artist lookup.
-- The rules came from 870 releases scraped on 2026-12-20. The weights and threshold were chosen by judgement.
+- The wording rules for soundtracks, excluded releases with the same title, "the", subtitles and one-word titles were added on 2026-12-29. A check found "Easy Rider" matched to the soundtrack of "Deep Cover", the DJ mix "DJ-Kicks" by Djrum matched to an EP of the same title, and releases missed for these differences.
+- The other rules came from 870 releases scraped on 2026-12-20. The weights and threshold were chosen by judgement.

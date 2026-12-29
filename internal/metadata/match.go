@@ -37,6 +37,7 @@ var (
 	soundtrack  = regexp.MustCompile(`(?i)\b((original|official|motion|picture|film|movie|series|television|tv|video|game)\s+)*(soundtrack|ost)\b`)
 	score       = regexp.MustCompile(`(?i)\b((original|official|motion|picture|film|movie|series|television|tv|video|game)\s+)+score\b`)
 	versioned   = regexp.MustCompile(`(?i)[(\[][^)\]]*(\d|\b(live|remix\w*|mix\w*|flips?|rework\w*|demos?|instrumentals?|acoustic|unplugged|session|sped|slowed|chopped|dub|versions?|covers?|vol|volume|pt|part|disc|side|act|[ivx]+)\b)[^)\]]*[)\]]`)
+	filmWording = regexp.MustCompile(`\b((music|songs|selections)\s+)?((from|and|inspired|by|the)\s+)*(soundtrack|score)\b`)
 	anyBracket  = regexp.MustCompile(`\s*[(\[][^)\]]*[)\]]`)
 	various     = regexp.MustCompile(`(?i)^(v\s*[/.]\s*a\.?|va|various(\s+artists?)?)$`)
 	otherNotes  = regexp.MustCompile(`(?i)^(ep|explicit|((feat|ft)\.?|featuring|with)\s.*)$`)
@@ -45,6 +46,7 @@ var (
 	variants    = []string{"Live", "Remix", "DJ-mix", "Demo"}
 	connectors  = map[string]bool{"and": true, "feat": true, "ft": true, "featuring": true, "with": true, "x": true}
 	articles    = map[string]bool{"a": true, "an": true, "the": true}
+	bandArticle = map[string]bool{"the": true}
 )
 
 type candidate struct {
@@ -52,6 +54,7 @@ type candidate struct {
 	recordingID string
 	confidence  float64
 	extended    bool
+	ambiguous   bool
 }
 
 type wantedArtist struct {
@@ -218,7 +221,7 @@ func matched(candidates []candidate) bool {
 	if len(candidates) == 0 || candidates[0].confidence < matchThreshold {
 		return false
 	}
-	ambiguous := len(candidates) > 1 && candidates[0].extended && candidates[1].extended &&
+	ambiguous := candidates[0].ambiguous || len(candidates) > 1 && candidates[0].extended && candidates[1].extended &&
 		candidates[0].confidence == candidates[1].confidence
 	return !ambiguous
 }
@@ -265,7 +268,7 @@ func (w wantedRelease) releasedWithin(value string, limit time.Duration) bool {
 
 func (w wantedRelease) searchTitle() string {
 	if w.selfTitle == "" {
-		return baseTitle(w.title)
+		return withJoinedWords(baseTitle(w.title))
 	}
 	return withoutBrackets(w.title) + " " + withoutBrackets(w.selfTitle)
 }
@@ -292,6 +295,10 @@ func (w wantedRelease) partlyTitled(rg musicbrainz.ReleaseGroup) bool {
 	}
 	title := cmp.Or(w.selfTitle, w.title)
 	if w.releasedWithin(rg.FirstReleaseDate, closeDateRange) && extends(title, rg.Title) {
+		return true
+	}
+	if main, subtitle, ok := strings.Cut(title, ": "); ok && !versioned.MatchString("("+withoutWords(subtitle, nil)+")") &&
+		normalize(main) == normalize(rg.Title) && w.releasedWithin(rg.FirstReleaseDate, sameReleaseRange) {
 		return true
 	}
 	short := withoutBrackets(title)
@@ -326,7 +333,16 @@ func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]
 			cmp.Compare(a.group.ID, b.group.ID),
 		)
 	})
+	if len(out) > 0 && out[0].extended {
+		out[0].ambiguous = slices.ContainsFunc(out[1:], func(c candidate) bool { return wanted.sameTitledVariant(out[0].group, c.group) })
+	}
 	return out[:min(len(out), maxCandidates)], nil
+}
+
+func (w wantedRelease) sameTitledVariant(chosen, other musicbrainz.ReleaseGroup) bool {
+	return isVariant(other) && normalize(chosen.Title) == normalize(other.Title) &&
+		w.releasedWithin(other.FirstReleaseDate, closeDateRange) &&
+		artistSimilarity(w.artists, other.ArtistCredit, true) >= artistSimilarity(w.artists, chosen.ArtistCredit, true)
 }
 
 func (s *Service) trackCandidates(ctx context.Context, wanted wantedRelease) ([]candidate, error) {
@@ -416,6 +432,38 @@ func midpoint(d *date.Date) time.Time {
 
 func titleSimilarity(wanted, found string) float64 {
 	wanted, found = plainSoundtrack(wanted), plainSoundtrack(found)
+	whole := wordingSimilarity(wanted, found)
+	wantedFilm, wantedKind := filmMusic(wanted)
+	foundFilm, foundKind := filmMusic(found)
+	if wantedKind == "" || foundKind == "" {
+		return whole
+	}
+	film := wordingSimilarity(wantedFilm, foundFilm)
+	if wantedKind != foundKind {
+		return min(whole, film)
+	}
+	return max(min(whole, film), film*decoratedTitleScore)
+}
+
+func filmMusic(title string) (film, kind string) {
+	text := normalize(title)
+	groups := filmWording.FindStringSubmatch(text)
+	film = strings.TrimSpace(filmWording.ReplaceAllString(text, " "))
+	if groups == nil || film == "" {
+		return "", ""
+	}
+	return film, groups[len(groups)-1]
+}
+
+func withJoinedWords(title string) string {
+	words := strings.Fields(normalize(title))
+	if len(words) < 2 {
+		return title
+	}
+	return title + " " + strings.Join(words, "")
+}
+
+func wordingSimilarity(wanted, found string) float64 {
 	return max(
 		similarity(normalize(wanted), normalize(found)),
 		similarity(normalize(baseTitle(wanted)), normalize(baseTitle(found)))*decoratedTitleScore,
@@ -464,7 +512,8 @@ func (w wantedArtist) similarity(credit musicbrainz.ArtistCredit, near bool) flo
 		}
 		best = max(best,
 			similarity(normalize(w.name), normalize(name)),
-			similarity(normalize(withoutBrackets(w.name)), normalize(name))*decoratedTitleScore)
+			similarity(normalize(withoutBrackets(w.name)), normalize(name))*decoratedTitleScore,
+			similarity(withoutWords(w.name, bandArticle), withoutWords(name, bandArticle))*decoratedTitleScore)
 		if near && extends(w.name, name) {
 			best = max(best, extendedNameScore)
 		}

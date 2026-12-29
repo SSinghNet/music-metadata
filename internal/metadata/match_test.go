@@ -182,6 +182,9 @@ func TestArtistNameVariations(t *testing.T) {
 		{"V/A", "V/A", "Various Artists", "2019-01-01", true},
 		{"V.A.", "V.A.", "Various Artists", "2019-01-01", true},
 		{"Various", "Various", "Various Artists", "2019-01-01", true},
+		{"missing article", "Red Pines", "The Red Pines", "2019-01-01", true},
+		{"extra article", "The Red Pines", "Red Pines", "2019-01-01", true},
+		{"only an article in common", "The Pines", "The Court", "2026-11-20", false},
 		{"similar initials", "V/B", "Various Artists", "2026-11-20", false},
 	}
 	for _, c := range cases {
@@ -283,6 +286,15 @@ func TestTitleWordingVariations(t *testing.T) {
 		{"live", "Harbor (Live at Home)", "Harbor", "2026-12-04", nil, false},
 		{"volume", "Harbor (Vol. II)", "Harbor", "2026-12-04", nil, false},
 		{"part number", "Harbor (2)", "Harbor", "2026-12-04", nil, false},
+		{"soundtrack of another film", "Harbor Lights (Music From the Soundtrack)", "Marble Court: Music From the Original Motion Picture Soundtrack", "2026-12-04", []string{"Soundtrack"}, false},
+		{"soundtrack of the same film", "Harbor (Music From the Soundtrack)", "Harbor: Original Motion Picture Soundtrack", "2019-01-01", []string{"Soundtrack"}, true},
+		{"soundtrack named only as such", "Soundtrack", "Original Soundtrack", "2019-01-01", []string{"Soundtrack"}, true},
+		{"subtitle, same fortnight", "Harbor: A Tribute to Bo Lind", "Harbor", "2026-12-01", nil, true},
+		{"subtitle, earlier release", "Harbor: A Tribute to Bo Lind", "Harbor", "2026-10-20", nil, false},
+		{"live subtitle", "Harbor: Live at Home", "Harbor", "2026-12-04", nil, false},
+		{"remix subtitle", "Harbor: The Remixes", "Harbor", "2026-12-04", nil, false},
+		{"volume subtitle", "Harbor: Vol. II", "Harbor", "2026-12-04", nil, false},
+		{"spacing", "Harbor Light", "Harborlight", "2019-01-01", nil, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -394,6 +406,48 @@ func TestDateWithoutADayIsTheMiddleOfItsMonth(t *testing.T) {
 		})
 		if resp.Match == nil {
 			t.Errorf("day %d: no match", day)
+		}
+	}
+}
+
+func TestVariantWithTheSameLongerTitleIsAmbiguous(t *testing.T) {
+	group := func(title, released, artist string, secondary ...string) musicbrainz.ReleaseGroup {
+		return musicbrainz.ReleaseGroup{Title: title, FirstReleaseDate: released, SecondaryTypes: secondary, ArtistCredit: credit(artist)}
+	}
+	accepted := group("Harbor: Ana", "2026-10-16", "Ana")
+	for _, c := range []struct {
+		name  string
+		other musicbrainz.ReleaseGroup
+		want  bool
+	}{
+		{"same title", group("Harbor - Ana", "2026-10-30", "Ana", "DJ-mix"), false},
+		{"other title", group("Harbor: Remixes", "2026-10-30", "Ana", "Remix"), true},
+		{"other artist", group("Harbor: Ana", "2026-10-30", "Bo", "DJ-mix"), true},
+		{"old release", group("Harbor: Ana", "2019-10-30", "Ana", "DJ-mix"), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			resp := matchAlbum(t, []musicbrainz.ReleaseGroup{accepted, c.other}, &pb.MatchReleaseRequest{
+				Title: "Harbor", Artists: []string{"Ana"}, ReferenceDate: &date.Date{Year: 2026, Month: 10, Day: 30}})
+			if (resp.Match != nil) != c.want || len(resp.Candidates) != 2 {
+				t.Fatalf("resp = %v", resp)
+			}
+		})
+	}
+	resp := matchAlbum(t, []musicbrainz.ReleaseGroup{group("Harbor", "2026-10-16", "Ana"), group("Harbor", "2026-10-30", "Ana", "Live")},
+		&pb.MatchReleaseRequest{Title: "Harbor", Artists: []string{"Ana"}, ReferenceDate: &date.Date{Year: 2026, Month: 10, Day: 30}})
+	if resp.Match == nil {
+		t.Fatal("an exact title should still match")
+	}
+}
+
+func TestSearchAlsoLooksForTheTitleAsOneWord(t *testing.T) {
+	for title, want := range map[string]string{
+		"Harbor Light":          "Harbor Light harborlight",
+		"Harbor":                "Harbor",
+		"Harbor Light (Deluxe)": "Harbor Light harborlight",
+	} {
+		if got := (wantedRelease{title: title}).searchTitle(); got != want {
+			t.Errorf("%q: got %q, want %q", title, got, want)
 		}
 	}
 }
