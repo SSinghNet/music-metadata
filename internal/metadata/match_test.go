@@ -540,6 +540,53 @@ func TestLiveReleaseIsMatchedOnlyWithoutDoubt(t *testing.T) {
 	}
 }
 
+func TestLiveReleaseIsNotOneOfASeries(t *testing.T) {
+	for title, want := range map[string]bool{
+		"Harbor (Live 2)":              false,
+		"Harbor (Live) II":             false,
+		"Harbor (Live) 2":              false,
+		"Harbor (Live II: Oslo)":       false,
+		"Harbor (Live in Oslo) 3":      false,
+		"Harbor: Live in Oslo, Two":    false,
+		"Harbor: Live, Day 2":          false,
+		"Harbor: Day One (Live)":       false,
+		"Harbor (Live, Set II)":        false,
+		"Harbor (Live, Show #3)":       false,
+		"Harbor (Live, 2nd Night)":     false,
+		"Harbor: Second Night":         false,
+		"Harbor: Live, the Third Show": false,
+		"Harbor (Live, 1st Set)":       false,
+		"Harbor (Live 2, 4 May 2026)":  false,
+
+		"Harbor (Live)":                                      true,
+		"Harbor (Live 2026)":                                 true,
+		"Harbor: Live in 1999":                               true,
+		"Harbor (Live '99)":                                  true,
+		"Harbor: Live 2019-2023":                             true,
+		"Harbor: Live 2019–23":                               true,
+		"Harbor (Live in Oslo)":                              true,
+		"Harbor (Live at the Night & Day Café)":              true,
+		"Harbor: Live on 42nd Street":                        true,
+		"Harbor: Live at Sunset":                             true,
+		"Harbor: Live on New Year's Day 2026":                true,
+		"Harbor (Live 4 December 2026)":                      true,
+		"Harbor (Live in Oslo, December 4)":                  true,
+		"Harbor (Live in Oslo, Dec. 4th)":                    true,
+		"Harbor (Live 04.12.2026)":                           true,
+		"Harbor (Live 2026-12-04)":                           true,
+		"Harbor (Live 12/4/26)":                              true,
+		"Harbor: Songs From Concerts 2019-2023 6 Piece Band": true,
+	} {
+		t.Run(title, func(t *testing.T) {
+			groups := []musicbrainz.ReleaseGroup{{ID: "live", Title: title, FirstReleaseDate: "2026-12-04", PrimaryType: "Album", SecondaryTypes: []string{"Live"}, ArtistCredit: known("Ana Reyes")}}
+			resp := matchKnownArtists(t, groups, groups, &pb.MatchReleaseRequest{Title: "Harbor", Artists: []string{"Ana Reyes"}, ReferenceDate: &date.Date{Year: 2026, Month: 12, Day: 4}})
+			if (resp.Match != nil) != want {
+				t.Errorf("resp = %v", resp)
+			}
+		})
+	}
+}
+
 func TestMainArtistIsEnoughOnlyWithoutDoubt(t *testing.T) {
 	ana, both := []string{"Ana Reyes"}, []string{"Ana Reyes", "Bo Lindqvist"}
 	three := []string{"Ana Reyes", "City Orchestra", "Bo Lindqvist"}

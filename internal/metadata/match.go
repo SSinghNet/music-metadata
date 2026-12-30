@@ -29,6 +29,8 @@ const (
 	closeDateRange      = 90 * 24 * time.Hour
 	sameReleaseRange    = 14 * 24 * time.Hour
 	variousArtists      = "Various Artists"
+	seriesNumber        = `(\d{1,3}|[ivx]+|one|two|three|four|five)`
+	monthName           = `\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?)\b\.?`
 )
 
 var (
@@ -44,7 +46,8 @@ var (
 	otherNotes  = regexp.MustCompile(`(?i)^(ep|explicit|lp\s*(\d+|[ivx]+)|((feat|ft)\.?|featuring|with)\s.*)$`)
 	albumNumber = regexp.MustCompile(`(?i)\s*[(\[]lp\s*(\d+|[ivx]+)[)\]]`)
 	afterName   = regexp.MustCompile(`\s*[(\[:]|\s+[-–—]\s+`)
-	oneOfSeries = regexp.MustCompile(`(?i)^\W*(\d{1,3}|[ivx]+|one|two|three|four|five)\b|#\s*\d|\b(vol|volumes?|pts?|parts?|dis[ck]s?|cd|sides?|acts?|books?|chapters?|episodes?|nights?\s+(\d+|[ivx]+|one|two|three|four|five)|remix\w*|mix\w*|demos?|instrumentals?)\b`)
+	releaseDate = regexp.MustCompile(`(?i)\d{1,4}[-./]\d{1,2}[-./]\d{1,4}|\d{4}\s*[-–/]\s*\d{2}(\d{2})?\b|['’]\d{2}\b|\b\d{1,2}(st|nd|rd|th)?\s+(of\s+)?` + monthName + `|` + monthName + `\s+\d{1,2}(st|nd|rd|th)?\b`)
+	oneOfSeries = regexp.MustCompile(`(?i)^\W*` + seriesNumber + `\b|#\s*\d|\b(live|nights?|days?|sets?|shows?)\W+` + seriesNumber + `\b|\b` + seriesNumber + `\W*$|\b(\d+(st|nd|rd|th)|first|second|third|fourth|fifth)\W+(night|day|set|show)\b|\b(vol|volumes?|pts?|parts?|dis[ck]s?|cd|sides?|acts?|books?|chapters?|episodes?|remix\w*|mix\w*|demos?|instrumentals?)\b`)
 	editionNote = regexp.MustCompile(`(?i)\b(deluxe|remaster|remastered|expanded|anniversary|edition|bonus)\b`)
 	genericNote = map[string]bool{"a": true, "an": true, "the": true, "edition": true, "version": true}
 	variants    = []string{"Live", "Remix", "DJ-mix", "Demo"}
@@ -355,7 +358,7 @@ func (w wantedRelease) isNameOfLive(rg musicbrainz.ReleaseGroup) bool {
 	}
 	title := normalize(cmp.Or(w.selfTitle, w.title))
 	return slices.ContainsFunc(afterName.FindAllStringIndex(rg.Title, -1), func(at []int) bool {
-		return normalize(rg.Title[:at[0]]) == title && !oneOfSeries.MatchString(rg.Title[at[0]:])
+		return normalize(rg.Title[:at[0]]) == title && !oneOfSeries.MatchString(releaseDate.ReplaceAllString(rg.Title[at[0]:], " date "))
 	})
 }
 
