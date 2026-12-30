@@ -23,6 +23,7 @@ const (
 	differentNumberCap  = 0.5
 	singleForAlbumScore = 0.7
 	extendedNameScore   = 0.85
+	liveReleaseScore    = 0.8
 	sameArtistThreshold = 0.9
 	minExtendedLength   = 3
 	closeDateRange      = 90 * 24 * time.Hour
@@ -40,7 +41,9 @@ var (
 	filmWording = regexp.MustCompile(`\b((music|songs|selections)\s+)?((from|and|inspired|by|the)\s+)*(soundtrack|score)\b`)
 	anyBracket  = regexp.MustCompile(`\s*[(\[][^)\]]*[)\]]`)
 	various     = regexp.MustCompile(`(?i)^(v\s*[/.]\s*a\.?|va|various(\s+artists?)?)$`)
-	otherNotes  = regexp.MustCompile(`(?i)^(ep|explicit|((feat|ft)\.?|featuring|with)\s.*)$`)
+	otherNotes  = regexp.MustCompile(`(?i)^(ep|explicit|lp\s*(\d+|[ivx]+)|((feat|ft)\.?|featuring|with)\s.*)$`)
+	albumNumber = regexp.MustCompile(`(?i)\s*[(\[]lp\s*(\d+|[ivx]+)[)\]]`)
+	afterName   = regexp.MustCompile(`\s*[(\[:]|\s+[-–—]\s+`)
 	editionNote = regexp.MustCompile(`(?i)\b(deluxe|remaster|remastered|expanded|anniversary|edition|bonus)\b`)
 	genericNote = map[string]bool{"a": true, "an": true, "the": true, "edition": true, "version": true}
 	variants    = []string{"Live", "Remix", "DJ-mix", "Demo"}
@@ -54,6 +57,7 @@ type candidate struct {
 	recordingID string
 	confidence  float64
 	extended    bool
+	live        bool
 	ambiguous   bool
 }
 
@@ -302,8 +306,37 @@ func (w wantedRelease) partlyTitled(rg musicbrainz.ReleaseGroup) bool {
 		return true
 	}
 	short := withoutBrackets(title)
-	return short != title && !versioned.MatchString(title) &&
+	return short != title && !versioned.MatchString(albumNumber.ReplaceAllString(title, "")) &&
 		normalize(short) == normalize(rg.Title) && w.releasedWithin(rg.FirstReleaseDate, sameReleaseRange)
+}
+
+func (w wantedRelease) isNameOfLive(rg musicbrainz.ReleaseGroup) bool {
+	isOther := func(t string) bool { return t != "Live" && slices.Contains(variants, t) }
+	if !slices.Contains(rg.SecondaryTypes, "Live") || slices.ContainsFunc(rg.SecondaryTypes, isOther) || !w.releasedWithin(rg.FirstReleaseDate, sameReleaseRange) {
+		return false
+	}
+	title := normalize(cmp.Or(w.selfTitle, w.title))
+	return slices.ContainsFunc(afterName.FindAllStringIndex(rg.Title, -1), func(at []int) bool {
+		return normalize(rg.Title[:at[0]]) == title
+	})
+}
+
+func (w wantedRelease) sameNamedStudioRelease(other musicbrainz.ReleaseGroup) bool {
+	title := cmp.Or(w.selfTitle, w.title)
+	return !isVariant(other) && (normalize(title) == normalize(other.Title) || extends(title, other.Title)) &&
+		artistSimilarity(w.artists, other.ArtistCredit, true) >= matchThreshold
+}
+
+func (w wantedRelease) creditedToMainArtist(rg musicbrainz.ReleaseGroup) bool {
+	if len(w.artists) < 2 || isVariant(rg) || normalize(w.title) != normalize(rg.Title) || !w.releasedWithin(rg.FirstReleaseDate, sameReleaseRange) {
+		return false
+	}
+	isWanted := func(c musicbrainz.ArtistCredit) bool {
+		return slices.ContainsFunc(w.artists, func(a wantedArtist) bool { return a.similarity(c, false) >= sameArtistThreshold })
+	}
+	isMain := func(c musicbrainz.ArtistCredit) bool { return w.artists[0].similarity(c, false) >= sameArtistThreshold }
+	return slices.ContainsFunc(rg.ArtistCredit, isMain) &&
+		!slices.ContainsFunc(rg.ArtistCredit, func(c musicbrainz.ArtistCredit) bool { return !isWanted(c) })
 }
 
 func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]candidate, error) {
@@ -319,11 +352,19 @@ func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]
 		if extended {
 			title = extendedNameScore
 		}
-		confidence := title * artistSimilarity(wanted.artists, rg.ArtistCredit, near)
+		live := title < liveReleaseScore && wanted.isNameOfLive(rg)
+		if live {
+			title, extended = liveReleaseScore, true
+		}
+		artist := artistSimilarity(wanted.artists, rg.ArtistCredit, near)
+		if artist < matchThreshold && wanted.creditedToMainArtist(rg) {
+			artist, extended = extendedNameScore, true
+		}
+		confidence := title * artist
 		if rg.PrimaryType == "Single" {
 			confidence *= singleForAlbumScore
 		}
-		out = append(out, candidate{group: rg, confidence: confidence, extended: extended})
+		out = append(out, candidate{group: rg, confidence: confidence, extended: extended, live: live})
 	}
 	slices.SortStableFunc(out, func(a, b candidate) int {
 		return cmp.Or(
@@ -334,7 +375,9 @@ func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]
 		)
 	})
 	if len(out) > 0 && out[0].extended {
-		out[0].ambiguous = slices.ContainsFunc(out[1:], func(c candidate) bool { return wanted.sameTitledVariant(out[0].group, c.group) })
+		out[0].ambiguous = slices.ContainsFunc(out[1:], func(c candidate) bool {
+			return wanted.sameTitledVariant(out[0].group, c.group) || out[0].live && wanted.sameNamedStudioRelease(c.group)
+		})
 	}
 	return out[:min(len(out), maxCandidates)], nil
 }

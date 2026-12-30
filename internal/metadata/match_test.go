@@ -451,3 +451,99 @@ func TestSearchAlsoLooksForTheTitleAsOneWord(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveReleaseNeedsTheSameNameArtistAndDate(t *testing.T) {
+	group := func(title, released, kind, artist string, secondary ...string) musicbrainz.ReleaseGroup {
+		return musicbrainz.ReleaseGroup{ID: title + released, Title: title, FirstReleaseDate: released, PrimaryType: kind, SecondaryTypes: secondary, ArtistCredit: credit(artist)}
+	}
+	live := group("Harbor (Live)", "2026-12-04", "Album", "Ana", "Live")
+	for _, c := range []struct {
+		name, wanted string
+		groups       []musicbrainz.ReleaseGroup
+		want         string
+	}{
+		{"live in brackets", "Harbor", []musicbrainz.ReleaseGroup{live}, live.ID},
+		{"live with a subtitle", "HARBOR: ONE", []musicbrainz.ReleaseGroup{group("Harbor One: Songs From Concerts 2019-2023", "2026-12-04", "Album", "Ana", "Live")}, "Harbor One: Songs From Concerts 2019-20232026-12-04"},
+		{"longer name", "Harbor", []musicbrainz.ReleaseGroup{group("Harbor Lights (Live)", "2026-12-04", "Album", "Ana", "Live")}, ""},
+		{"a month apart", "Harbor", []musicbrainz.ReleaseGroup{group("Harbor (Live)", "2026-11-04", "Album", "Ana", "Live")}, ""},
+		{"undated", "Harbor", []musicbrainz.ReleaseGroup{group("Harbor (Live)", "", "Album", "Ana", "Live")}, ""},
+		{"similar artist", "Harbor", []musicbrainz.ReleaseGroup{group("Harbor (Live)", "2026-12-04", "Album", "Anna", "Live")}, ""},
+		{"live remixes", "Harbor", []musicbrainz.ReleaseGroup{group("Harbor (Live)", "2026-12-04", "Album", "Ana", "Live", "Remix")}, ""},
+		{"studio album", "Harbor", []musicbrainz.ReleaseGroup{live, group("Harbor", "2019-01-01", "Album", "Ana")}, "Harbor2019-01-01"},
+		{"studio album with a longer title", "Harbor", []musicbrainz.ReleaseGroup{live, group("Harbor: Ten Songs", "2026-12-01", "Album", "Ana")}, "Harbor: Ten Songs2026-12-01"},
+		{"older studio album with a longer title", "Harbor", []musicbrainz.ReleaseGroup{live, group("Harbor: Ten Songs", "2019-12-01", "Album", "Ana")}, ""},
+		{"single of the same name", "Harbor", []musicbrainz.ReleaseGroup{live, group("Harbor", "2026-10-01", "Single", "Ana")}, ""},
+		{"album of the same name by another artist", "Harbor", []musicbrainz.ReleaseGroup{live, group("Harbor", "2026-10-01", "Album", "Ulla Berg")}, live.ID},
+		{"two live releases", "Harbor", []musicbrainz.ReleaseGroup{live, group("Harbor: Live at Home", "2026-12-04", "Album", "Ana", "Live")}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			resp := matchAlbum(t, c.groups, &pb.MatchReleaseRequest{Title: c.wanted, Artists: []string{"Ana"}, ReferenceDate: &date.Date{Year: 2026, Month: 12, Day: 4}})
+			if resp.Match.GetRelease().GetId() != c.want {
+				t.Fatalf("got %q, want %q: %v", resp.Match.GetRelease().GetId(), c.want, resp)
+			}
+		})
+	}
+}
+
+func TestMainArtistIsEnoughForAnExactTitleAndDate(t *testing.T) {
+	both := []string{"Ana Reyes", "Bo Lindqvist"}
+	for _, c := range []struct {
+		name, found, released, kind string
+		wanted, credited            []string
+		secondary                   []string
+		want                        bool
+	}{
+		{"main artist only", "Harbor", "2026-12-03", "Album", both, []string{"Ana Reyes"}, nil, true},
+		{"main artist of three", "Harbor", "2026-12-03", "Album", []string{"Ana Reyes", "City Orchestra", "Bo Lindqvist"}, []string{"Ana Reyes"}, nil, true},
+		{"two of three", "Harbor", "2026-12-03", "Album", []string{"Ana Reyes", "City Orchestra", "Bo Lindqvist"}, both, nil, true},
+		{"other artist only", "Harbor", "2026-12-03", "Album", both, []string{"Bo Lindqvist"}, nil, false},
+		{"main artist with someone else", "Harbor", "2026-12-03", "Album", both, []string{"Ana Reyes", "Cy Marsh"}, nil, false},
+		{"similar title", "Harbors", "2026-12-03", "Album", both, []string{"Ana Reyes"}, nil, false},
+		{"longer title", "Harbor (Suite)", "2026-12-03", "Album", both, []string{"Ana Reyes"}, nil, false},
+		{"a month apart", "Harbor", "2026-11-03", "Album", both, []string{"Ana Reyes"}, nil, false},
+		{"year only", "Harbor", "2026", "Album", both, []string{"Ana Reyes"}, nil, false},
+		{"single", "Harbor", "2026-12-03", "Single", both, []string{"Ana Reyes"}, nil, false},
+		{"remixes", "Harbor", "2026-12-03", "Album", both, []string{"Ana Reyes"}, []string{"Remix"}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			resp := matchAlbum(t, []musicbrainz.ReleaseGroup{{Title: c.found, FirstReleaseDate: c.released, PrimaryType: c.kind, SecondaryTypes: c.secondary, ArtistCredit: credit(c.credited...)}},
+				&pb.MatchReleaseRequest{Title: "Harbor", Artists: c.wanted, ReferenceDate: &date.Date{Year: 2026, Month: 12, Day: 4}})
+			if (resp.Match != nil) != c.want {
+				t.Fatalf("resp = %v", resp)
+			}
+		})
+	}
+	resp := matchAlbum(t, []musicbrainz.ReleaseGroup{
+		{ID: "alone", Title: "Harbor", FirstReleaseDate: "2026-12-04", ArtistCredit: credit("Ana Reyes")},
+		{ID: "together", Title: "Harbor", FirstReleaseDate: "2026-12-01", ArtistCredit: credit(both...)},
+	}, &pb.MatchReleaseRequest{Title: "Harbor", Artists: both, ReferenceDate: &date.Date{Year: 2026, Month: 12, Day: 4}})
+	if resp.Match.GetRelease().GetId() != "together" {
+		t.Fatalf("match = %v", resp.Match)
+	}
+}
+
+func TestAlbumNumberInBracketsNeedsTheSameArtistAndDate(t *testing.T) {
+	album := func(id, released, artist string) musicbrainz.ReleaseGroup {
+		return musicbrainz.ReleaseGroup{ID: id, Title: "Red Pines", FirstReleaseDate: released, ArtistCredit: credit(artist)}
+	}
+	older := []musicbrainz.ReleaseGroup{album("first", "1999-09-14", "Red Pines"), album("third", "2019-03-22", "Red Pines")}
+	for _, c := range []struct {
+		name, title string
+		groups      []musicbrainz.ReleaseGroup
+		want        string
+	}{
+		{"same date", "Red Pines (LP4)", append([]musicbrainz.ReleaseGroup{album("fourth", "2026-12-04", "Red Pines")}, older...), "fourth"},
+		{"spaced and Roman", "Red Pines (LP IV)", append([]musicbrainz.ReleaseGroup{album("fourth", "2026-12-04", "Red Pines")}, older...), "fourth"},
+		{"only older albums", "Red Pines (LP4)", older, ""},
+		{"other artist", "Red Pines (LP4)", []musicbrainz.ReleaseGroup{album("other", "2026-12-04", "Ana Reyes")}, ""},
+		{"volume", "Red Pines (Vol. 4)", []musicbrainz.ReleaseGroup{album("fourth", "2026-12-04", "Red Pines")}, ""},
+		{"album number and another version", "Red Pines (LP4) (Remixes)", []musicbrainz.ReleaseGroup{album("fourth", "2026-12-04", "Red Pines")}, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			resp := matchAlbum(t, c.groups, &pb.MatchReleaseRequest{Title: c.title, Artists: []string{"Red Pines"}, ReferenceDate: &date.Date{Year: 2026, Month: 12, Day: 4}})
+			if resp.Match.GetRelease().GetId() != c.want || resp.Match.GetEditionNote() != "" {
+				t.Fatalf("got %q, want %q: %v", resp.Match.GetRelease().GetId(), c.want, resp)
+			}
+		})
+	}
+}

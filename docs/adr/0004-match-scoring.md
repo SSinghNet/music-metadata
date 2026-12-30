@@ -23,6 +23,9 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 - A single scores lower when an album was requested.
 - Equal albums are ordered by fewest secondary types, then distance from `reference_date`.
 - A MusicBrainz title or artist name that starts with the whole scraped one scores 0.85, but only if the release date is known to the month and within 90 days of `reference_date`. Titles of live, remix, DJ-mix and demo releases are excluded. If two longer titles tie, there is no match. There is none either if one of the excluded releases has the same longer title, artist and date range.
+- A live release scores 0.8 when its title is the scraped one followed by a bracket, colon or dash, such as "(Live)", its date is within 14 days of `reference_date`, and the artist matches exactly. There is no match if the search also finds a release by the artist that is not live and has the scraped title or starts with it, at any date.
+- An album number in brackets, such as "(LP4)", does not count as another version. It is ignored under the conditions for bracketed text, and is not reported as an edition.
+- If several artists were scraped and the release credits only some of them, the artists score 0.85 when the first scraped one is credited, nobody else is, the title is the same and the date is within 14 days. Live, remix, DJ-mix and demo releases are excluded. This applies only to albums.
 - Bracketed notes in scraped artist names are ignored at a small cost.
 - Spellings such as "V/A" and "Various" are read as "Various Artists".
 - If nothing matches by name, artists are looked up by name, alias and sort name, and the search is repeated with their IDs.
@@ -36,4 +39,6 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 - Without `reference_date`, releases with the same title and artist cannot be told apart, and longer titles are not accepted.
 - An unmatched release costs extra requests for the artist lookup.
 - The wording rules for soundtracks, excluded releases with the same title, "the", subtitles and one-word titles were added on 2026-12-29. A check found "Easy Rider" matched to the soundtrack of "Deep Cover", the DJ mix "DJ-Kicks" by Djrum matched to an EP of the same title, and releases missed for these differences.
+- The rules for live releases, album numbers and releases credited to the main artist were added on 2026-12-30. An import missed "The Montreux Years" by Roberta Flack, "VOLUMES: ONE" by Bon Iver, "American Football (LP4)", "CIANI/ORKEST" by Suzanne Ciani with two others, and "Deuce" by Manu Delago and Max ZT.
+- If MusicBrainz has a live release but not the studio album of the same name, by the same artist and from the same fortnight, the live one is matched.
 - The other rules came from 870 releases scraped on 2026-12-20. The weights and threshold were chosen by judgement.
