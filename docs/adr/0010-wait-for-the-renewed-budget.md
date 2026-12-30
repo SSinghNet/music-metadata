@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, 2026-12-30. Changes the first rule of ADR 9 for MusicBrainz.
+Accepted, 2026-12-30. Changes the first rule of ADR 9 for MusicBrainz. Corrected the same day: the `search` limit is shared too.
 
 ## Context
 
@@ -42,4 +42,5 @@ A packet capture of the import showed that every request sent in one half of the
 - The first version tried full speed after 10 answers and did not move the remembered moment. With budgets of 1.1 to 1.5 seconds it lost up to 0.4 answers a second.
 - A person's lookup while nothing else runs can wait longer in the worst case, 15 seconds instead of 11 in the simulation, but is faster on average with short budgets.
 - If MusicBrainz changes the 2 seconds, the remembered moment keeps failing and the rule of ADR 9 applies. This was not measured against the live service, because a second client would have broken the limit during the import.
-- A limit other than `global` in the log means that our own requests are too many.
+- `global` and `search` in the log are limits that all clients share, and do not mean that our own requests are too many. [MetaBrainz explained on 2026-12-29](https://blog.metabrainz.org/2026/12/29/overloaded-apis-503-responses-and-the-global-rate-limit/) that it lets through about 800 requests a second in total, and at most 400 searches a second. Any other limit in the log needs a look.
+- Both limits are paced the same way. In the first 40 minutes after the release, 52 of 476 refusals named `search`. Whether that limit renews at the same moment as the other was not measured.
