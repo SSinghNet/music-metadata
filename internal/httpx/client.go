@@ -57,7 +57,7 @@ func New(opts Options) *Client {
 	return &Client{
 		http:  &http.Client{Timeout: opts.Timeout},
 		opts:  opts,
-		turns: turns{interval: opts.Interval, renewal: opts.Renewal},
+		turns: newTurns(opts.Interval, opts.Renewal),
 	}
 }
 

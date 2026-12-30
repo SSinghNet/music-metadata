@@ -13,7 +13,9 @@ const (
 	untilWoken         = time.Duration(math.MaxInt64)
 	refusalsInARow     = 2
 	shiftAfterRefusals = 0.236
-	answersBeforeProbe = 10
+	answersBeforeProbe = 5
+	stepToStart        = 100 * time.Millisecond
+	timerError         = 50 * time.Millisecond
 	timeForAnAnswer    = 150 * time.Millisecond
 )
 
@@ -31,6 +33,15 @@ type turns struct {
 	answers     int
 	lastGood    time.Time
 	busy        bool
+	movedBack   bool
+	atStart     bool
+}
+
+func newTurns(interval, renewal time.Duration) turns {
+	if renewal <= interval+timeForAnAnswer {
+		renewal = 0
+	}
+	return turns{interval: interval, renewal: renewal}
 }
 
 type waiter struct {
@@ -170,32 +181,48 @@ func (t *turns) answered(sent time.Time, refused bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if refused {
-		t.refused()
+		t.refused(sent)
 		return
 	}
 	t.refusals = 0
 	t.answers++
 	if t.busy && t.missesRenewalIfRefused(sent) {
-		t.busy = false
+		t.busy, t.atStart = false, false
+	}
+	if t.busy && t.sinceRenewal(sent) < timerError {
+		t.movedBack = false
 	}
 	if !t.busy {
 		t.lastGood = sent
 	}
 }
 
-func (t *turns) refused() {
+func (t *turns) refused(sent time.Time) {
 	t.refusals++
 	t.answers = 0
 	shift := time.Duration(shiftAfterRefusals * float64(t.interval))
 	knowsRenewal := t.renewal > 0 && !t.lastGood.IsZero()
 	switch {
 	case knowsRenewal && t.refusals < refusalsInARow:
+		t.moveTowardsStart(sent)
 		t.busy = true
 	case knowsRenewal && t.refusals == refusalsInARow:
 		t.lastGood = t.lastGood.Add(-shift)
 	case t.refusals >= refusalsInARow:
-		t.lastGood, t.busy = time.Time{}, false
+		t.lastGood, t.busy, t.atStart = time.Time{}, false, false
 		t.next = t.next.Add(shift)
+	}
+}
+
+func (t *turns) moveTowardsStart(sent time.Time) {
+	atFullSpeed := !t.busy || t.missesRenewalIfRefused(sent)
+	switch {
+	case atFullSpeed && !t.atStart:
+		t.lastGood = t.lastGood.Add(-stepToStart)
+		t.movedBack = true
+	case !atFullSpeed && t.movedBack && t.sinceRenewal(sent) < timerError:
+		t.lastGood = t.lastGood.Add(stepToStart)
+		t.movedBack, t.atStart = false, true
 	}
 }
 
