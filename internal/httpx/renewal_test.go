@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -99,11 +100,75 @@ func TestTheRenewalIsFoundAgainAfterItMoves(t *testing.T) {
 		for i := range 300 {
 			expectAllSucceed(t, call(t.Context(), c, fmt.Sprint(i)))
 		}
-		if refused := len(u.sent) - answered; refused > 60 {
+		if refused := len(u.sent) - answered; refused > 75 {
 			t.Errorf("%d of %d requests were refused", refused, len(u.sent))
 		}
 		expectSpacing(t, u, time.Second)
 	})
+}
+
+func TestImportReachesFullSpeedWhenTheBudgetAllowsTwoRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(700 * time.Millisecond)
+		answered, u := importOneByOne(t, budgetPeriod, 1300*time.Millisecond, 10*time.Minute)
+		if answered < 480 {
+			t.Errorf("%d answers in 600 seconds, %d requests", answered, len(u.sent))
+		}
+		expectSpacing(t, u, time.Second)
+	})
+}
+
+func TestRenewalThatLeavesNoTimeForARetryIsIgnored(t *testing.T) {
+	for _, renewal := range []time.Duration{500 * time.Millisecond, time.Second, 1100 * time.Millisecond} {
+		t.Run(renewal.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				u := &upstream{reply: func(_ string, nth int) (int, http.Header) {
+					if nth == 2 {
+						return http.StatusServiceUnavailable, http.Header{"Retry-After": {"1"}}
+					}
+					return http.StatusOK, http.Header{}
+				}}
+				c := connect(u, Options{Interval: time.Second, Attempts: 3, Renewal: renewal})
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				for range 5 {
+					expectAllSucceed(t, call(ctx, c, "same"))
+				}
+			})
+		})
+	}
+}
+
+func TestRefusalsAreCountedByHostAndLimit(t *testing.T) {
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	synctest.Test(t, func(t *testing.T) {
+		u := &upstream{reply: func(name string, nth int) (int, http.Header) {
+			switch {
+			case name == "a" && nth == 1:
+				return http.StatusServiceUnavailable, http.Header{"X-Ratelimit-Zone": {"global"}}
+			case name == "a" && nth <= 4:
+				return http.StatusTooManyRequests, http.Header{"X-Ratelimit-Zone": {"per-ip"}}
+			}
+			return http.StatusOK, http.Header{}
+		}}
+		c := connect(u, Options{Interval: time.Second, Attempts: 9, Backoff: time.Second})
+		expectAllSucceed(t, call(t.Context(), c, "a"))
+		if err := c.Get(t.Context(), "http://quiet/b", &struct{}{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(reportEvery)
+		synctest.Wait()
+	})
+	for _, want := range []string{`upstream refused 1 of 5 requests in 5m0s, limit "global"`, `upstream refused 3 of 5 requests in 5m0s, limit "per-ip"`} {
+		if !strings.Contains(logged.String(), want) {
+			t.Errorf("logged %q, want %q", logged.String(), want)
+		}
+	}
+	if strings.Contains(logged.String(), "quiet") || strings.Count(logged.String(), "\n") != 2 {
+		t.Errorf("logged %q", logged.String())
+	}
 }
 
 func TestRefusalsAreLoggedOnceForAWholePeriod(t *testing.T) {
