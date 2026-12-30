@@ -17,6 +17,7 @@ const (
 	LookupReleasesCap = 25
 	MaxPageSize       = 100
 	requestInterval   = time.Second
+	budgetRenewal     = 2 * time.Second
 	callerDeadline    = 30 * time.Second
 	attempts          = int(callerDeadline / requestInterval)
 )
@@ -33,6 +34,7 @@ func New(baseURL, userAgent string) *Client {
 		Timeout:   15 * time.Second,
 		Attempts:  attempts,
 		Backoff:   time.Second,
+		Renewal:   budgetRenewal,
 	}))
 }
 
