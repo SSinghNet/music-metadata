@@ -42,7 +42,8 @@ func TestSearchesSendComposedAccents(t *testing.T) {
 	artists := ArtistFilter{Names: []string{decomposed}}
 	for name, search := range map[string]func() error{
 		"artists":        func() error { _, err := c.SearchArtists(ctx, decomposed, 1, 0); return err },
-		"release groups": func() error { _, err := c.SearchReleaseGroups(ctx, decomposed, 1, 0); return err },
+		"release groups": func() error { _, err := c.SearchReleaseGroups(ctx, decomposed, nil, 1, 0); return err },
+		"recordings":     func() error { _, err := c.SearchRecordings(ctx, decomposed, 1, 0); return err },
 		"artist match":   func() error { _, err := c.FindArtists(ctx, decomposed); return err },
 		"album match":    func() error { _, err := c.FindReleaseGroups(ctx, decomposed, artists); return err },
 		"track match":    func() error { _, err := c.FindRecordings(ctx, decomposed, artists); return err },
@@ -60,7 +61,7 @@ func TestSearchesSendComposedAccents(t *testing.T) {
 
 func TestSearchReleaseGroups(t *testing.T) {
 	c, seen := recorded(t, `{"count":39,"offset":0,"release-groups":[{"id":"b1392450-e666-3926-a536-22c65f834433","score":100,"title":"OK Computer","first-release-date":"1997-05-21","primary-type":"Album","artist-credit":[{"name":"Radiohead","artist":{"id":"a74b1b7f-71a5-4011-9441-d0b5e4122711","name":"Radiohead","aliases":[{"name":"r/head","type":"Search hint","primary":null}]}}]}]}`)
-	page, err := c.SearchReleaseGroups(context.Background(), "ok computer", 10, 20)
+	page, err := c.SearchReleaseGroups(context.Background(), "ok computer", nil, 10, 20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +71,44 @@ func TestSearchReleaseGroups(t *testing.T) {
 	q := seen.Query()
 	if seen.Path != "/release-group" || q.Get("query") != "ok computer" || q.Get("limit") != "10" || q.Get("offset") != "20" || q.Get("fmt") != "json" {
 		t.Fatalf("url = %s", seen)
+	}
+}
+
+func TestSearchReleaseGroupsByType(t *testing.T) {
+	c, seen := recorded(t, `{"count":0,"release-groups":[]}`)
+	if _, err := c.SearchReleaseGroups(t.Context(), "Blue) OR (x", []string{"album", "ep"}, 10, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := seen.Query().Get("query"), `(blue\) or \(x) AND primarytype:(album OR ep)`; got != want {
+		t.Errorf("query = %s, want %s", got, want)
+	}
+}
+
+func TestSearchRecordingsFindsEveryWordInTheTitleOrArtist(t *testing.T) {
+	c, seen := recorded(t, `{"count":20,"recordings":[{"id":"4a7fea2e-545b-4c63-bc9a-9943cc3a29d7","title":"Airbag","first-release-date":"1997-05-21","artist-credit":[{"name":"Radiohead"}],"releases":[{"id":"r1","status":"Official","date":"1997-05-21","release-group":{"id":"g1","primary-type":"Album"}}]}]}`)
+	page, err := c.SearchRecordings(t.Context(), "Airbag", 10, 20)
+	if err != nil || page.Total != 20 || page.Items[0].Releases[0].ReleaseGroup.PrimaryType != "Album" {
+		t.Fatalf("page = %+v, err = %v", page, err)
+	}
+	if q := seen.Query(); seen.Path != "/recording" || q.Get("limit") != "10" || q.Get("offset") != "20" {
+		t.Errorf("url = %s", seen)
+	}
+	any := func(word string) string {
+		return "(recording:(" + word + ") OR artist:(" + word + ") OR creditname:(" + word + "))"
+	}
+	for text, want := range map[string]string{
+		"Airbag Radiohead":   any("airbag") + " AND " + any("radiohead"),
+		"Black & White":      any("black") + " AND " + any("white"),
+		`AC/DC x) OR (y`:     any(`ac\/dc`) + " AND " + any(`x\)`) + " AND " + any("or") + " AND " + any(`\(y`),
+		"!!!":                any(`\!\!\!`),
+		"  \u6771\u4eac  7 ": any("\u6771\u4eac") + " AND " + any("7"),
+	} {
+		if _, err := c.SearchRecordings(t.Context(), text, 1, 0); err != nil {
+			t.Fatal(err)
+		}
+		if got := seen.Query().Get("query"); got != want+" AND status:official" {
+			t.Errorf("%q: query = %s, want %s", text, got, want)
+		}
 	}
 }
 

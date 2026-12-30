@@ -33,7 +33,8 @@ var (
 
 type Catalog interface {
 	SearchArtists(ctx context.Context, text string, limit, offset int) (musicbrainz.Page[musicbrainz.Artist], error)
-	SearchReleaseGroups(ctx context.Context, text string, limit, offset int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error)
+	SearchReleaseGroups(ctx context.Context, text string, types []string, limit, offset int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error)
+	SearchRecordings(ctx context.Context, text string, limit, offset int) (musicbrainz.Page[musicbrainz.Recording], error)
 	FindArtists(ctx context.Context, name string) ([]musicbrainz.Artist, error)
 	FindReleaseGroups(ctx context.Context, title string, artists musicbrainz.ArtistFilter) ([]musicbrainz.ReleaseGroup, error)
 	FindReleaseGroupsByID(ctx context.Context, ids []string) ([]musicbrainz.ReleaseGroup, error)
@@ -80,20 +81,30 @@ func (s *Service) Search(ctx context.Context, req *pb.SearchRequest) (*pb.Search
 	if err != nil {
 		return nil, err
 	}
-	wantArtists, wantReleases := len(req.GetTypes()) == 0, len(req.GetTypes()) == 0
+	wantArtists, wantReleases, wantTracks := len(req.GetTypes()) == 0, len(req.GetTypes()) == 0, false
 	for _, t := range req.GetTypes() {
 		switch t {
 		case pb.EntityType_ENTITY_TYPE_ARTIST:
 			wantArtists = true
 		case pb.EntityType_ENTITY_TYPE_RELEASE:
 			wantReleases = true
+		case pb.EntityType_ENTITY_TYPE_TRACK:
+			wantTracks = true
 		default:
 			return nil, invalid("unknown entity type %v", t)
 		}
 	}
+	releaseTypes, err := typeNames(req.GetReleaseTypes())
+	if err != nil {
+		return nil, err
+	}
+	if len(releaseTypes) > 0 && !wantReleases {
+		return nil, invalid("release_types needs a search for releases")
+	}
 
 	var artists musicbrainz.Page[musicbrainz.Artist]
 	var releases musicbrainz.Page[musicbrainz.ReleaseGroup]
+	var tracks musicbrainz.Page[musicbrainz.Recording]
 	group, groupCtx := errgroup.WithContext(ctx)
 	if wantArtists {
 		group.Go(func() error {
@@ -105,7 +116,14 @@ func (s *Service) Search(ctx context.Context, req *pb.SearchRequest) (*pb.Search
 	if wantReleases {
 		group.Go(func() error {
 			var err error
-			releases, err = s.catalog.SearchReleaseGroups(groupCtx, req.GetQuery(), limit, offset)
+			releases, err = s.catalog.SearchReleaseGroups(groupCtx, req.GetQuery(), releaseTypes, limit, offset)
+			return err
+		})
+	}
+	if wantTracks {
+		group.Go(func() error {
+			var err error
+			tracks, err = s.catalog.SearchRecordings(groupCtx, req.GetQuery(), limit, offset)
 			return err
 		})
 	}
@@ -113,14 +131,17 @@ func (s *Service) Search(ctx context.Context, req *pb.SearchRequest) (*pb.Search
 		return nil, err
 	}
 
-	resp := &pb.SearchResponse{TotalArtists: int32(artists.Total), TotalReleases: int32(releases.Total)}
+	resp := &pb.SearchResponse{TotalArtists: int32(artists.Total), TotalReleases: int32(releases.Total), TotalTracks: int32(tracks.Total)}
 	for _, a := range artists.Items {
 		resp.Artists = append(resp.Artists, artistSummary(a))
 	}
 	for _, rg := range releases.Items {
 		resp.Releases = append(resp.Releases, releaseSummary(rg))
 	}
-	resp.NextPageToken = nextPageToken(limit, offset, int(max(resp.TotalArtists, resp.TotalReleases)))
+	for _, recording := range tracks.Items {
+		resp.Tracks = append(resp.Tracks, trackMatch(recording))
+	}
+	resp.NextPageToken = nextPageToken(limit, offset, max(artists.Total, releases.Total, tracks.Total))
 	return resp, nil
 }
 
@@ -133,13 +154,9 @@ func (s *Service) ListArtistReleases(ctx context.Context, req *pb.ListArtistRele
 	if err != nil {
 		return nil, err
 	}
-	var types []string
-	for _, t := range req.GetTypes() {
-		name, ok := releaseTypeNames[t]
-		if !ok {
-			return nil, invalid("unknown release type %v", t)
-		}
-		types = append(types, name)
+	types, err := typeNames(req.GetTypes())
+	if err != nil {
+		return nil, err
 	}
 
 	page, err := s.catalog.ArtistReleaseGroups(ctx, id, types, limit, offset)
@@ -343,6 +360,18 @@ func collect[T proto.Message](ctx context.Context, extras []Extra, into T, fetch
 		}
 	}
 	return unavailable
+}
+
+func typeNames(types []pb.ReleaseType) ([]string, error) {
+	var names []string
+	for _, t := range types {
+		name, ok := releaseTypeNames[t]
+		if !ok {
+			return nil, invalid("unknown release type %v", t)
+		}
+		names = append(names, name)
+	}
+	return names, nil
 }
 
 func parseID(raw string) (string, error) {

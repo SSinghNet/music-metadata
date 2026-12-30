@@ -31,6 +31,8 @@ curl -X POST localhost:8081/v1/releases:match -d '{
 }'
 ```
 
+`Search` finds artists and releases. `types` limits it to one of them, or finds tracks with `ENTITY_TYPE_TRACK`, and `release_types` limits the releases to types such as `RELEASE_TYPE_EP`. A search for tracks looks for each word in the title and the artist. Each track has its own title, artists and date, with the ID, type and cover of one release it is on.
+
 Calls that nobody is waiting for, such as imports, should send the gRPC metadata key `music-priority: background`. While both kinds wait for an upstream's rate limit, all other calls go first. Any other value, or no key, means a person is waiting.
 
 `GET /healthz` reports health. There is also a CLI:

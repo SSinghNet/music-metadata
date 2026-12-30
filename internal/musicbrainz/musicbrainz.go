@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -51,8 +52,39 @@ func (c *Client) SearchArtists(ctx context.Context, text string, limit, offset i
 	return Page[Artist]{Items: out.Artists, Total: out.Count}, err
 }
 
-func (c *Client) SearchReleaseGroups(ctx context.Context, text string, limit, offset int) (Page[ReleaseGroup], error) {
-	return c.searchReleaseGroups(ctx, Escape(text), limit, offset)
+func (c *Client) SearchReleaseGroups(ctx context.Context, text string, types []string, limit, offset int) (Page[ReleaseGroup], error) {
+	query := Escape(text)
+	if len(types) > 0 {
+		query = "(" + query + ") AND primarytype:(" + strings.Join(types, " OR ") + ")"
+	}
+	return c.searchReleaseGroups(ctx, query, limit, offset)
+}
+
+func (c *Client) SearchRecordings(ctx context.Context, text string, limit, offset int) (Page[Recording], error) {
+	var out struct {
+		Count      int         `json:"count"`
+		Recordings []Recording `json:"recordings"`
+	}
+	err := c.search(ctx, "recording", titleOrArtist(text)+" AND status:official", limit, offset, &out)
+	return Page[Recording]{Items: out.Recordings, Total: out.Count}, err
+}
+
+func titleOrArtist(text string) string {
+	var clauses []string
+	for _, word := range strings.Fields(text) {
+		if strings.ContainsFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
+			clauses = append(clauses, anyField(word))
+		}
+	}
+	if len(clauses) == 0 {
+		return anyField(text)
+	}
+	return strings.Join(clauses, " AND ")
+}
+
+func anyField(text string) string {
+	terms := ":(" + Escape(text) + ")"
+	return "(recording" + terms + " OR artist" + terms + " OR creditname" + terms + ")"
 }
 
 func (c *Client) FindArtists(ctx context.Context, name string) ([]Artist, error) {
