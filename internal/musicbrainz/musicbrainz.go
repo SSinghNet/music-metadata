@@ -53,7 +53,7 @@ func (c *Client) SearchArtists(ctx context.Context, text string, limit, offset i
 }
 
 func (c *Client) SearchReleaseGroups(ctx context.Context, text string, types []string, limit, offset int) (Page[ReleaseGroup], error) {
-	query := Escape(text)
+	query := "(" + titleOrArtist("releasegroup", text) + ") OR (" + Escape(text) + ")"
 	if len(types) > 0 {
 		query = "(" + query + ") AND primarytype:(" + strings.Join(types, " OR ") + ")"
 	}
@@ -65,26 +65,26 @@ func (c *Client) SearchRecordings(ctx context.Context, text string, limit, offse
 		Count      int         `json:"count"`
 		Recordings []Recording `json:"recordings"`
 	}
-	err := c.search(ctx, "recording", titleOrArtist(text)+" AND status:official", limit, offset, &out)
+	err := c.search(ctx, "recording", titleOrArtist("recording", text)+" AND status:official", limit, offset, &out)
 	return Page[Recording]{Items: out.Recordings, Total: out.Count}, err
 }
 
-func titleOrArtist(text string) string {
+func titleOrArtist(titleField, text string) string {
 	var clauses []string
 	for _, word := range strings.Fields(text) {
 		if strings.ContainsFunc(word, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
-			clauses = append(clauses, anyField(word))
+			clauses = append(clauses, anyField(titleField, word))
 		}
 	}
 	if len(clauses) == 0 {
-		return anyField(text)
+		return anyField(titleField, text)
 	}
 	return strings.Join(clauses, " AND ")
 }
 
-func anyField(text string) string {
+func anyField(titleField, text string) string {
 	terms := ":(" + Escape(text) + ")"
-	return "(recording" + terms + " OR artist" + terms + " OR creditname" + terms + ")"
+	return "(" + titleField + terms + " OR artist" + terms + " OR creditname" + terms + ")"
 }
 
 func (c *Client) FindArtists(ctx context.Context, name string) ([]Artist, error) {

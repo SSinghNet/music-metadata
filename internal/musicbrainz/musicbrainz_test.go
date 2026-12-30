@@ -69,18 +69,71 @@ func TestSearchReleaseGroups(t *testing.T) {
 		t.Fatalf("page = %+v", page)
 	}
 	q := seen.Query()
-	if seen.Path != "/release-group" || q.Get("query") != "ok computer" || q.Get("limit") != "10" || q.Get("offset") != "20" || q.Get("fmt") != "json" {
+	if seen.Path != "/release-group" || q.Get("limit") != "10" || q.Get("offset") != "20" || q.Get("fmt") != "json" {
 		t.Fatalf("url = %s", seen)
 	}
 }
 
-func TestSearchReleaseGroupsByType(t *testing.T) {
+func TestSearchReleaseGroupsFindsWordsInTheTitleOrArtist(t *testing.T) {
 	c, seen := recorded(t, `{"count":0,"release-groups":[]}`)
-	if _, err := c.SearchReleaseGroups(t.Context(), "Blue) OR (x", []string{"album", "ep"}, 10, 0); err != nil {
-		t.Fatal(err)
+	any := func(word string) string {
+		return "(releasegroup:(" + word + ") OR artist:(" + word + ") OR creditname:(" + word + "))"
 	}
-	if got, want := seen.Query().Get("query"), `(blue\) or \(x) AND primarytype:(album OR ep)`; got != want {
-		t.Errorf("query = %s, want %s", got, want)
+	for text, want := range map[string]string{
+		"Burial":          "(" + any("burial") + ") OR (burial)",
+		"OK Computer":     "(" + any("ok") + " AND " + any("computer") + ") OR (ok computer)",
+		"Burial Untrue":   "(" + any("burial") + " AND " + any("untrue") + ") OR (burial untrue)",
+		"Black & White":   "(" + any("black") + " AND " + any("white") + `) OR (black \& white)`,
+		`AC/DC x) OR (y`:  "(" + any(`ac\/dc`) + " AND " + any(`x\)`) + " AND " + any("or") + " AND " + any(`\(y`) + `) OR (ac\/dc x\) or \(y)`,
+		"!!!":             "(" + any(`\!\!\!`) + `) OR (\!\!\!)`,
+		"\u6771\u4eac  7": "(" + any("\u6771\u4eac") + " AND " + any("7") + ") OR (\u6771\u4eac  7)",
+	} {
+		for filter, types := range map[string][]string{
+			"":                               nil,
+			" AND primarytype:(album)":       {"album"},
+			" AND primarytype:(ep)":          {"ep"},
+			" AND primarytype:(single)":      {"single"},
+			" AND primarytype:(album OR ep)": {"album", "ep"},
+		} {
+			if _, err := c.SearchReleaseGroups(t.Context(), text, types, 10, 0); err != nil {
+				t.Fatal(err)
+			}
+			whole := want
+			if filter != "" {
+				whole = "(" + want + ")" + filter
+			}
+			if got := seen.Query().Get("query"); got != whole {
+				t.Errorf("%q %v: query = %s, want %s", text, types, got, whole)
+			}
+		}
+	}
+}
+
+func TestMatchingSearchesKeepTitlesAndArtistsApart(t *testing.T) {
+	c, seen := recorded(t, `{}`)
+	named := ArtistFilter{Names: []string{"AC/DC", "Burial"}}
+	const names = `(artist:(ac\/dc) OR creditname:(ac\/dc) OR artist:(burial) OR creditname:(burial))`
+	for name, tc := range map[string]struct {
+		search func() error
+		want   string
+	}{
+		"album by name": {func() error { _, err := c.FindReleaseGroups(t.Context(), "Untrue (Live)", named); return err },
+			`releasegroup:(untrue \(live\)) AND ` + names},
+		"album by artist ID": {func() error {
+			_, err := c.FindReleaseGroups(t.Context(), "Untrue", ArtistFilter{Names: named.Names, IDs: []string{"a", "b"}})
+			return err
+		}, "releasegroup:(untrue) AND arid:(a OR b)"},
+		"albums by ID": {func() error { _, err := c.FindReleaseGroupsByID(t.Context(), []string{"a", "b"}); return err },
+			"rgid:(a OR b)"},
+		"track": {func() error { _, err := c.FindRecordings(t.Context(), "Archangel", named); return err },
+			"recording:(archangel) AND " + names + " AND status:official AND NOT secondarytype:live"},
+	} {
+		if err := tc.search(); err != nil {
+			t.Fatal(err)
+		}
+		if got := seen.Query().Get("query"); got != tc.want {
+			t.Errorf("%s: query = %s, want %s", name, got, tc.want)
+		}
 	}
 }
 
