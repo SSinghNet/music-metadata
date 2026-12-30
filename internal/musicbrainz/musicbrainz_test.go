@@ -77,7 +77,7 @@ func TestSearchReleaseGroups(t *testing.T) {
 func TestSearchReleaseGroupsFindsWordsInTheTitleOrArtist(t *testing.T) {
 	c, seen := recorded(t, `{"count":0,"release-groups":[]}`)
 	any := func(word string) string {
-		return "(releasegroup:(" + word + ") OR artist:(" + word + ") OR creditname:(" + word + "))"
+		return "(artist:(" + word + ")^3 OR creditname:(" + word + ")^3 OR (releasegroup:(" + word + ")^5 AND NOT artist:(" + word + ")))"
 	}
 	for text, want := range map[string]string{
 		"Burial":          "(" + any("burial") + ") OR (burial)",
