@@ -29,6 +29,8 @@ type fakeCatalog struct {
 	artists          musicbrainz.Page[musicbrainz.Artist]
 	groups           musicbrainz.Page[musicbrainz.ReleaseGroup]
 	recordings       []musicbrainz.Recording
+	totalRecordings  int
+	trackSearches    int
 	recording        musicbrainz.Recording
 	allReleases      []musicbrainz.Release
 	pagedRecordingID string
@@ -50,12 +52,21 @@ type fakeCatalog struct {
 }
 
 func (f *fakeCatalog) SearchArtists(_ context.Context, _ string, _, offset int) (musicbrainz.Page[musicbrainz.Artist], error) {
+	f.artistLookups++
 	f.offset = offset
 	return f.artists, f.err
 }
 
-func (f *fakeCatalog) SearchReleaseGroups(context.Context, string, int, int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error) {
+func (f *fakeCatalog) SearchReleaseGroups(_ context.Context, _ string, types []string, _, _ int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error) {
+	f.groupLookups.Add(1)
+	f.types = types
 	return f.groups, f.err
+}
+
+func (f *fakeCatalog) SearchRecordings(_ context.Context, _ string, _, offset int) (musicbrainz.Page[musicbrainz.Recording], error) {
+	f.trackSearches++
+	f.offset = offset
+	return musicbrainz.Page[musicbrainz.Recording]{Items: f.recordings, Total: f.totalRecordings}, f.err
 }
 
 func (f *fakeCatalog) FindReleaseGroups(_ context.Context, _ string, filter musicbrainz.ArtistFilter) ([]musicbrainz.ReleaseGroup, error) {
@@ -398,7 +409,7 @@ func (*slowSearchCatalog) SearchArtists(context.Context, string, int, int) (musi
 	return musicbrainz.Page[musicbrainz.Artist]{Total: 1}, nil
 }
 
-func (*slowSearchCatalog) SearchReleaseGroups(context.Context, string, int, int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error) {
+func (*slowSearchCatalog) SearchReleaseGroups(context.Context, string, []string, int, int) (musicbrainz.Page[musicbrainz.ReleaseGroup], error) {
 	time.Sleep(time.Second)
 	return musicbrainz.Page[musicbrainz.ReleaseGroup]{Total: 2}, nil
 }
@@ -440,11 +451,79 @@ func TestSearchHonoursTypesAndRejectsBadInput(t *testing.T) {
 		t.Fatalf("got=%v err=%v", got, err)
 	}
 	for _, req := range []*pb.SearchRequest{
-		{Query: "  "}, {Query: "x", PageSize: -1}, {Query: "x", PageToken: "!"}, {Query: "x", Types: []pb.EntityType{0}},
+		{Query: "  "}, {Query: "x", PageSize: -1}, {Query: "x", PageToken: "!"}, {Query: "x", Types: []pb.EntityType{0}}, {Query: "x", Types: []pb.EntityType{99}},
+		{Query: "x", ReleaseTypes: []pb.ReleaseType{0}}, {Query: "x", ReleaseTypes: []pb.ReleaseType{99}},
+		{Query: "x", Types: []pb.EntityType{pb.EntityType_ENTITY_TYPE_TRACK}, ReleaseTypes: []pb.ReleaseType{pb.ReleaseType_RELEASE_TYPE_ALBUM}},
 	} {
 		if _, err := s.Search(context.Background(), req); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%v: err = %v", req, err)
 		}
+	}
+}
+
+func TestSearchAsksOnlyForTheTypesItNeeds(t *testing.T) {
+	artist, release, track := pb.EntityType_ENTITY_TYPE_ARTIST, pb.EntityType_ENTITY_TYPE_RELEASE, pb.EntityType_ENTITY_TYPE_TRACK
+	for _, test := range []struct {
+		types                     []pb.EntityType
+		artists, releases, tracks int
+	}{
+		{nil, 1, 1, 0}, {[]pb.EntityType{artist}, 1, 0, 0}, {[]pb.EntityType{release}, 0, 1, 0},
+		{[]pb.EntityType{track}, 0, 0, 1}, {[]pb.EntityType{track, release}, 0, 1, 1},
+	} {
+		catalog := &fakeCatalog{}
+		if _, err := NewService(catalog).Search(t.Context(), &pb.SearchRequest{Query: "x", Types: test.types}); err != nil {
+			t.Fatal(err)
+		}
+		if catalog.artistLookups != test.artists || int(catalog.groupLookups.Load()) != test.releases || catalog.trackSearches != test.tracks {
+			t.Errorf("%v: %d artist, %d release and %d track searches", test.types, catalog.artistLookups, catalog.groupLookups.Load(), catalog.trackSearches)
+		}
+	}
+}
+
+func TestSearchPassesReleaseTypes(t *testing.T) {
+	catalog := &fakeCatalog{}
+	_, err := NewService(catalog).Search(t.Context(), &pb.SearchRequest{
+		Query: "x", Types: []pb.EntityType{pb.EntityType_ENTITY_TYPE_RELEASE},
+		ReleaseTypes: []pb.ReleaseType{pb.ReleaseType_RELEASE_TYPE_EP, pb.ReleaseType_RELEASE_TYPE_SINGLE},
+	})
+	if err != nil || !slices.Equal(catalog.types, []string{"ep", "single"}) {
+		t.Errorf("types = %v, err = %v", catalog.types, err)
+	}
+}
+
+func TestSearchReturnsTracksWithTheirMainRelease(t *testing.T) {
+	on := func(id, status, date string, secondary ...string) musicbrainz.Release {
+		return musicbrainz.Release{Status: status, Date: date, ReleaseGroup: musicbrainz.ReleaseGroup{ID: id, PrimaryType: "Album", SecondaryTypes: secondary}}
+	}
+	catalog := &fakeCatalog{totalRecordings: 12, recordings: []musicbrainz.Recording{
+		{
+			ID: recordingID, Title: "Airbag", FirstReleaseDate: "1997-05-21",
+			ArtistCredit: []musicbrainz.ArtistCredit{{Name: "Radiohead", Artist: musicbrainz.Artist{ID: artistID}}},
+			Releases: []musicbrainz.Release{
+				on("bootleg", "Bootleg", "1996"), on("compilation", "Official", "1996", "Compilation"), on("reissue", "Official", "2017"), on(releaseID, "Official", "1997-06"),
+			},
+		},
+		{ID: "unreleased", Title: "Lift"},
+	}}
+	s := NewService(catalog)
+	tracks := []pb.EntityType{pb.EntityType_ENTITY_TYPE_TRACK}
+	first, err := s.Search(t.Context(), &pb.SearchRequest{Query: "airbag", PageSize: 10, Types: tracks})
+	if err != nil || first.TotalTracks != 12 || first.NextPageToken == "" || len(first.Tracks) != 2 || len(first.Releases) != 0 {
+		t.Fatalf("first = %v, err = %v", first, err)
+	}
+	want := &pb.ReleaseMatch{RecordingId: recordingID, Release: &pb.ReleaseSummary{
+		Id: releaseID, Title: "Airbag", PrimaryType: pb.ReleaseType_RELEASE_TYPE_ALBUM, FirstReleaseDate: &date.Date{Year: 1997, Month: 5, Day: 21},
+		ArtistCredits: []*pb.ArtistCredit{{ArtistId: artistID, Name: "Radiohead"}}, CoverArtUrl: releaseCoverURL(releaseID),
+	}}
+	if !proto.Equal(first.Tracks[0], want) {
+		t.Errorf("track = %v, want %v", first.Tracks[0], want)
+	}
+	if lone := first.Tracks[1]; lone.RecordingId != "unreleased" || lone.Release.Id != "" || lone.Release.CoverArtUrl != "" {
+		t.Errorf("track without a release = %v", lone)
+	}
+	second, err := s.Search(t.Context(), &pb.SearchRequest{Query: "airbag", PageSize: 10, Types: tracks, PageToken: first.NextPageToken})
+	if err != nil || second.NextPageToken != "" || catalog.offset != 10 {
+		t.Errorf("second = %v, err = %v, offset = %d", second, err, catalog.offset)
 	}
 }
 

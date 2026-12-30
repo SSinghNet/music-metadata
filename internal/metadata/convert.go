@@ -227,6 +227,30 @@ func releasesContaining(editions []musicbrainz.Release) []*pb.ReleaseSummary {
 	return out
 }
 
+func trackMatch(r musicbrainz.Recording) *pb.ReleaseMatch {
+	track := &pb.ReleaseSummary{Title: r.Title, ArtistCredits: artistCredits(r.ArtistCredit), FirstReleaseDate: partialDate(r.FirstReleaseDate)}
+	if group := mainReleaseOf(r); group.ID != "" {
+		track.Id, track.CoverArtUrl = group.ID, releaseCoverURL(group.ID)
+		track.PrimaryType, track.SecondaryTypes = releaseType(group.PrimaryType), group.SecondaryTypes
+	}
+	return &pb.ReleaseMatch{Release: track, RecordingId: r.ID}
+}
+
+func mainReleaseOf(r musicbrainz.Recording) musicbrainz.ReleaseGroup {
+	if len(r.Releases) == 0 {
+		return musicbrainz.ReleaseGroup{}
+	}
+	return slices.MinFunc(r.Releases, func(a, b musicbrainz.Release) int {
+		return cmp.Or(
+			trueFirst(a.ReleaseGroup.ID != "", b.ReleaseGroup.ID != ""),
+			trueFirst(a.Status == "Official", b.Status == "Official"),
+			cmp.Compare(len(a.ReleaseGroup.SecondaryTypes), len(b.ReleaseGroup.SecondaryTypes)),
+			cmp.Compare(sortableDate(a.Date), sortableDate(b.Date)),
+			cmp.Compare(a.ReleaseGroup.ID, b.ReleaseGroup.ID),
+		)
+	}).ReleaseGroup
+}
+
 func duration(milliseconds int64) *durationpb.Duration {
 	if milliseconds <= 0 {
 		return nil
