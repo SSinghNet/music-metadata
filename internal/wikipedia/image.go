@@ -10,7 +10,11 @@ import (
 	"golang.org/x/net/html"
 )
 
-const imageWidth = 1280
+const (
+	imageWidth        = 1280
+	smallerImageWidth = 960
+	mostImageBytes    = 20 << 20
+)
 
 var separating = map[string]bool{"br": true, "p": true, "div": true, "li": true, "ul": true, "ol": true, "td": true, "th": true, "tr": true, "table": true}
 
@@ -27,26 +31,47 @@ func (c *Client) Image(ctx context.Context, originalImage string) (Image, error)
 	if file == "" {
 		return Image{}, nil
 	}
-	type value struct {
-		Value string `json:"value"`
+	info, err := c.imageInfo(ctx, file, imageWidth)
+	if err == nil && info.isHugeOriginal() {
+		info, err = c.imageInfo(ctx, file, smallerImageWidth)
 	}
+	if err != nil {
+		return Image{}, err
+	}
+	return info.credited(), nil
+}
+
+type metadataValue struct {
+	Value string `json:"value"`
+}
+
+type imageInfo struct {
+	Size           int64  `json:"size"`
+	Width          int    `json:"width"`
+	URL            string `json:"url"`
+	ThumbURL       string `json:"thumburl"`
+	DescriptionURL string `json:"descriptionurl"`
+	Metadata       struct {
+		Artist              metadataValue `json:"Artist"`
+		Attribution         metadataValue `json:"Attribution"`
+		AttributionRequired metadataValue `json:"AttributionRequired"`
+		License             metadataValue `json:"LicenseShortName"`
+		LicenseURL          metadataValue `json:"LicenseUrl"`
+	} `json:"extmetadata"`
+}
+
+func (i imageInfo) isHugeOriginal() bool {
+	return i.Size > mostImageBytes && i.Width > smallerImageWidth && withoutQuery(i.ThumbURL) == withoutQuery(i.URL)
+}
+
+func (c *Client) imageInfo(ctx context.Context, file string, width int) (imageInfo, error) {
 	var out struct {
 		Error struct {
 			Code string `json:"code"`
 		} `json:"error"`
 		Query struct {
 			Pages []struct {
-				ImageInfo []struct {
-					ThumbURL       string `json:"thumburl"`
-					DescriptionURL string `json:"descriptionurl"`
-					Metadata       struct {
-						Artist              value `json:"Artist"`
-						Attribution         value `json:"Attribution"`
-						AttributionRequired value `json:"AttributionRequired"`
-						License             value `json:"LicenseShortName"`
-						LicenseURL          value `json:"LicenseUrl"`
-					} `json:"extmetadata"`
-				} `json:"imageinfo"`
+				ImageInfo []imageInfo `json:"imageinfo"`
 			} `json:"pages"`
 		} `json:"query"`
 	}
@@ -54,36 +79,39 @@ func (c *Client) Image(ctx context.Context, originalImage string) (Image, error)
 		"action":                {"query"},
 		"prop":                  {"imageinfo"},
 		"titles":                {"File:" + file},
-		"iiprop":                {"url|extmetadata"},
-		"iiurlwidth":            {strconv.Itoa(imageWidth)},
+		"iiprop":                {"url|size|extmetadata"},
+		"iiurlwidth":            {strconv.Itoa(width)},
 		"iiextmetadatafilter":   {"Artist|Attribution|AttributionRequired|LicenseShortName|LicenseUrl"},
 		"iiextmetadatalanguage": {"en"},
 		"format":                {"json"},
 		"formatversion":         {"2"},
 	}
 	if err := c.http.Get(ctx, c.commonsURL+"?"+params.Encode(), &out); err != nil {
-		return Image{}, err
+		return imageInfo{}, err
 	}
 	if out.Error.Code != "" || len(out.Query.Pages) == 0 {
-		return Image{}, fmt.Errorf("commons returned no page for the image, error code %q", out.Error.Code)
+		return imageInfo{}, fmt.Errorf("commons returned no page for the image, error code %q", out.Error.Code)
 	}
 	if len(out.Query.Pages[0].ImageInfo) == 0 {
-		return Image{}, nil
+		return imageInfo{}, nil
 	}
-	info := out.Query.Pages[0].ImageInfo[0]
-	author := plainText(info.Metadata.Attribution.Value)
+	return out.Query.Pages[0].ImageInfo[0], nil
+}
+
+func (i imageInfo) credited() Image {
+	author := plainText(i.Metadata.Attribution.Value)
 	if author == "" {
-		author = plainText(info.Metadata.Artist.Value)
+		author = plainText(i.Metadata.Artist.Value)
 	}
 	image := Image{
-		URL: withoutQuery(info.ThumbURL), Author: author, License: plainText(info.Metadata.License.Value),
-		LicenseURL: info.Metadata.LicenseURL.Value, PageURL: info.DescriptionURL,
+		URL: withoutQuery(i.ThumbURL), Author: author, License: plainText(i.Metadata.License.Value),
+		LicenseURL: i.Metadata.LicenseURL.Value, PageURL: i.DescriptionURL,
 	}
-	uncredited := author == "" && info.Metadata.AttributionRequired.Value != "false"
+	uncredited := author == "" && i.Metadata.AttributionRequired.Value != "false"
 	if image.URL == "" || image.License == "" || uncredited {
-		return Image{}, nil
+		return Image{}
 	}
-	return image, nil
+	return image
 }
 
 func commonsFile(address string) string {

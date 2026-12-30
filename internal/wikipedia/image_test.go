@@ -1,6 +1,7 @@
 package wikipedia
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -88,5 +89,37 @@ func TestImageReportsErrorsInSuccessfulResponses(t *testing.T) {
 		if (err != nil) != fails || got != (Image{}) {
 			t.Errorf("%s gave %+v, %v", body, got, err)
 		}
+	}
+}
+
+func TestHugeOriginalIsReplacedByAScaledCopy(t *testing.T) {
+	for name, c := range map[string]struct {
+		size, width int
+		want        string
+		requests    int
+	}{
+		"huge original":          {36 << 20, 1071, "https://upload/960px-a.png", 2},
+		"small original":         {5 << 20, 1071, "https://upload/a.png", 1},
+		"huge but already small": {36 << 20, 900, "https://upload/a.png", 1},
+		"huge and scaled":        {36 << 20, 4000, "https://upload/1280px-a.png", 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requests := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				var width int
+				fmt.Sscan(r.URL.Query().Get("iiurlwidth"), &width)
+				thumb := "https://upload/a.png"
+				if width < c.width {
+					thumb = fmt.Sprintf("https://upload/%dpx-a.png", width)
+				}
+				fmt.Fprintf(w, `{"query":{"pages":[{"imageinfo":[{"size":%d,"width":%d,"url":"https://upload/a.png?utm_content=original","thumburl":"%s?utm_content=thumbnail","extmetadata":{"Artist":{"value":"Ana"},"LicenseShortName":{"value":"CC0"}}}]}]}}`, c.size, c.width, thumb)
+			}))
+			defer srv.Close()
+			got, err := New("", "", srv.URL, "").Image(t.Context(), photo)
+			if err != nil || got.URL != c.want || got.Author != "Ana" || requests != c.requests {
+				t.Errorf("got %+v, %v after %d requests", got, err, requests)
+			}
+		})
 	}
 }

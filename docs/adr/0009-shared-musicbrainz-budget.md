@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, 2026-12-28. Changes one rule of ADR 8.
+Accepted, 2026-12-28. Changes one rule of ADR 8. For MusicBrainz, ADR 10 changes when the first rule applies.
 
 ## Context
 

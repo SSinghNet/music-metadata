@@ -39,12 +39,14 @@ type Options struct {
 	Attempts          int
 	Backoff           time.Duration
 	FollowRateHeaders bool
+	Renewal           time.Duration
 }
 
 type Client struct {
 	http  *http.Client
 	opts  Options
 	turns turns
+	tally tally
 }
 
 func New(opts Options) *Client {
@@ -55,7 +57,7 @@ func New(opts Options) *Client {
 	return &Client{
 		http:  &http.Client{Timeout: opts.Timeout},
 		opts:  opts,
-		turns: turns{interval: opts.Interval},
+		turns: newTurns(opts.Interval, opts.Renewal),
 	}
 }
 
@@ -105,13 +107,16 @@ func (c *Client) once(ctx context.Context, method, url string, body []byte, out 
 		req.Header.Set("Content-Type", "application/json")
 	}
 
+	sent := time.Now()
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
 	c.recordRateHeaders(resp.Header)
-	c.turns.answered(resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable)
+	refused := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable
+	c.turns.answered(sent, refused)
+	c.tally.count(req.URL.Host, refused, resp.Header.Get("X-RateLimit-Zone"))
 
 	switch {
 	case resp.StatusCode == http.StatusNotFound:
