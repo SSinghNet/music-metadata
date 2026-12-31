@@ -12,6 +12,16 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 
 - Confidence is title similarity times artist similarity, from edit distance on normalized text. A match needs 0.8.
 - Titles with different numbers score at most 0.5, so "Vol. 1" does not match "Vol. 2".
+- Numbers in titles are compared by value, however they are written, so the "Two" in "Volume Two" equals the "II" in "Volume II" and the "2" in "Volume 2". Other words, such as "Volume" and "Vol.", are still compared as text. These are read as numbers:
+  - Roman numerals of two or more letters, up to 39, anywhere.
+  - A single "i", "v" or "x", or a number word up to twelve, right after a series word such as "volume", "part" or "side", or as the last of several words, also when edition words follow. The "one" in "no one" is not a number.
+  - A letter from a to d right after a series word.
+- If one title names a version (live, remix, demo, acoustic, instrumental, sped up or slowed) in brackets, after a dash or after a colon, and the other does not, the title scores at most 0.5, and the rules below for longer titles, brackets and subtitles do not apply. The rule for doubtful matches still does. It is not another version if:
+  - the found release has that secondary type, for albums only, because a remix release can also contain the original track,
+  - the other title has the word without brackets, as in "Harbor Live",
+  - the text also has "deluxe", "special", "expanded", "anniversary" or "bonus", as in "Deluxe Edition, Demos and Outtakes". In text such as "Legacy Edition with Live Tracks" or "Remastered + Demos", the added tracks are ignored and the rest is checked.
+- For tracks, the recording's disambiguation counts as part of its title for this rule.
+- Accents are ignored, but Japanese voicing marks and the parts of a Korean syllable are not, because they make another letter.
 - Edition words at the end of a title, "(feat. X)", and the articles "a" and "the" are ignored at a small cost. "The" in an artist name is too. Ignored edition words are reported, as described in ADR 5.
 - "Self-titled" and "s/t" are read as the artist's name.
 - "OST" and "Original Motion Picture Soundtrack" are read as "soundtrack". A score stays different from a soundtrack. If both titles have such wording, only the rest of the titles is compared, at a small cost if the wording differs.
@@ -41,8 +51,11 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 - A live track released only on a live album is not matched.
 - Without `reference_date`, releases with the same title and artist cannot be told apart, and longer titles are not accepted.
 - An unmatched release costs extra requests for the artist lookup.
-- The limits on that lookup were added on 2026-12-31. Three artists with very common names made an address of over 12,000 characters, and 32 artists needed 33 requests, more than the 30 seconds of a call allow at one a second. A release found only through an ID that was left out is not matched.
+- The limits on that lookup were added on 2026-12-31. In tests with made-up artists, three names with 100 namesakes each made an address of over 12,000 characters, and a release by 32 artists needed 33 requests if none was found and 34 otherwise, more than the 30 seconds of a call allow at one a second. A release found only through an ID that was left out is not matched.
 - The wording rules for soundtracks, excluded releases with the same title, "the", subtitles and one-word titles were added on 2026-12-29. A check found "Easy Rider" matched to the soundtrack of "Deep Cover", the DJ mix "DJ-Kicks" by Djrum matched to an EP of the same title, and releases missed for these differences.
 - The rules for album numbers and doubtful matches were added on 2026-12-30. An import missed "The Montreux Years" by Roberta Flack, "VOLUMES: ONE" by Bon Iver, "American Football (LP4)", "CIANI/ORKEST" by Suzanne Ciani with two others, and "Deuce" by Manu Delago and Max ZT.
+- The rules for written numbers, versions and voicing marks were added on 2026-12-31. An audit found that long titles differing only in a Roman numeral, a number word or "(Live)" scored above 0.8, and that "ガラス" equalled "カラス". The title scores of 518 scraped or imported releases that were matched after a first miss did not change.
+- A track such as "Harbor Live" does not match a recording of that title with the disambiguation "live", because it looks the same as "Live Forever" and a live recording of it.
+- A numeral or version word that only one side has for the same release is a miss. A wrong match is stored without notice, while a miss is retried and then shown to the admin.
 - A doubtful match costs the extra requests of an unmatched release. If MusicBrainz lacks the scraped album but has a live album of that name from the same fortnight, or one by the first artist alone, that one is matched.
 - The other rules came from 870 releases scraped on 2026-12-20. The weights and threshold were chosen by judgement.
