@@ -65,3 +65,18 @@ func TestWikidataErrorIsNotAMissingPage(t *testing.T) {
 		}
 	}
 }
+
+func TestIncompleteSummaryIsNotAMissingPage(t *testing.T) {
+	for page, failed := range map[string]bool{
+		`{}`:                             true,
+		`null`:                           true,
+		`{"extract":"Ana is a singer."}`: true,
+		`{"type":"disambiguation","extract":"Ana"}`: false,
+		`{"type":"no-extract","extract":""}`:        false,
+	} {
+		got, err, _ := summaryFrom(t, `{"enwiki":{"title":"Ana"}}`, page)
+		if (err != nil) != failed || got != (Summary{}) {
+			t.Errorf("%s: got=%+v err=%v", page, got, err)
+		}
+	}
+}

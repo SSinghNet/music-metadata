@@ -2,6 +2,7 @@ package wikipedia
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -64,6 +65,9 @@ func (c *Client) Summary(ctx context.Context, wikidataID string) (Summary, error
 	path := url.PathEscape(strings.ReplaceAll(title, " ", "_"))
 	if err := c.http.Get(ctx, c.wikipediaURL+"/page/summary/"+path, &page); err != nil {
 		return Summary{}, err
+	}
+	if page.Type == "" {
+		return Summary{}, errors.New("wikipedia returned a summary without a type")
 	}
 	if page.Type != "standard" {
 		return Summary{}, nil
