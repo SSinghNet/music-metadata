@@ -18,7 +18,7 @@ type busyMusicBrainz struct {
 
 func (b *busyMusicBrainz) RoundTrip(r *http.Request) (*http.Response, error) {
 	b.sent = append(b.sent, time.Now())
-	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"count":1}`)), Request: r}
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"count":1,"artists":[]}`)), Request: r}
 	if len(b.sent) <= b.refusals {
 		resp.StatusCode = 503
 		resp.Header.Set("Retry-After", "1")

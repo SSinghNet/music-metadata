@@ -1,7 +1,9 @@
 package musicbrainz
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -36,7 +38,7 @@ func TestEscapeNeutralisesLuceneSyntax(t *testing.T) {
 }
 
 func TestSearchesSendComposedAccents(t *testing.T) {
-	c, seen := recorded(t, `{}`)
+	c, seen := recorded(t, `{"artists":[],"release-groups":[],"recordings":[],"releases":[]}`)
 	ctx := context.Background()
 	decomposed := "Blo\u0301mi"
 	artists := ArtistFilter{Names: []string{decomposed}}
@@ -110,7 +112,7 @@ func TestSearchReleaseGroupsFindsWordsInTheTitleOrArtist(t *testing.T) {
 }
 
 func TestMatchingSearchesKeepTitlesAndArtistsApart(t *testing.T) {
-	c, seen := recorded(t, `{}`)
+	c, seen := recorded(t, `{"artists":[],"release-groups":[],"recordings":[],"releases":[]}`)
 	named := ArtistFilter{Names: []string{"AC/DC", "Burial"}}
 	const names = `(artist:(ac\/dc) OR creditname:(ac\/dc) OR artist:(burial) OR creditname:(burial))`
 	for name, tc := range map[string]struct {
@@ -219,9 +221,9 @@ func TestArtistFilterUsesIDsWhenResolved(t *testing.T) {
 
 func TestReleaseReportsItsOwnFrontCover(t *testing.T) {
 	for body, want := range map[string]bool{
-		`{"cover-art-archive":{"artwork":true,"count":2,"front":true,"back":true,"darkened":false}}`:  true,
-		`{"cover-art-archive":{"artwork":true,"count":1,"front":false,"back":true,"darkened":false}}`: false,
-		`{}`: false,
+		`{"id":"x","cover-art-archive":{"artwork":true,"count":2,"front":true,"back":true,"darkened":false}}`:  true,
+		`{"id":"x","cover-art-archive":{"artwork":true,"count":1,"front":false,"back":true,"darkened":false}}`: false,
+		`{"id":"x"}`: false,
 	} {
 		c, _ := recorded(t, body)
 		r, err := c.Release(context.Background(), "x")
@@ -263,5 +265,61 @@ func TestReleaseGroupReleasesIncludeTheirMedia(t *testing.T) {
 	}
 	if len(releases) != 1 || releases[0].Media[0].TrackCount != 12 || releases[0].Media[1].Format != "" || releases[0].Status != "" {
 		t.Errorf("releases = %+v", releases)
+	}
+}
+
+func TestIncompleteAnswersAreErrors(t *testing.T) {
+	ctx := t.Context()
+	calls := func(c *Client) map[string]func() error {
+		return map[string]func() error{
+			"search artists":        func() error { _, err := c.SearchArtists(ctx, "x", 1, 0); return err },
+			"search release groups": func() error { _, err := c.SearchReleaseGroups(ctx, "x", nil, 1, 0); return err },
+			"search recordings":     func() error { _, err := c.SearchRecordings(ctx, "x", 1, 0); return err },
+			"find artists":          func() error { _, err := c.FindArtists(ctx, "x"); return err },
+			"find release groups":   func() error { _, err := c.FindReleaseGroups(ctx, "x", ArtistFilter{}); return err },
+			"find recordings":       func() error { _, err := c.FindRecordings(ctx, "x", ArtistFilter{}); return err },
+			"find editions":         func() error { _, err := c.FindEditions(ctx, "x", "x"); return err },
+			"official releases":     func() error { _, err := c.OfficialReleases(ctx, "x"); return err },
+			"recording releases":    func() error { _, err := c.RecordingReleases(ctx, "x"); return err },
+			"artist release groups": func() error { _, err := c.ArtistReleaseGroups(ctx, "x", nil, 1, 0); return err },
+			"artist":                func() error { _, err := c.Artist(ctx, "x"); return err },
+			"label":                 func() error { _, err := c.Label(ctx, "x"); return err },
+			"release group":         func() error { _, err := c.ReleaseGroup(ctx, "x"); return err },
+			"release":               func() error { _, err := c.Release(ctx, "x"); return err },
+			"recording":             func() error { _, err := c.Recording(ctx, "x"); return err },
+		}
+	}
+	for _, body := range []string{`{"error":"The MusicBrainz web server is currently busy."}`, `{}`, `null`} {
+		c, _ := recorded(t, body)
+		for name, call := range calls(c) {
+			if err := call(); err == nil || httpx.IsRejected(err) || errors.Is(err, httpx.ErrNotFound) {
+				t.Errorf("%s of %s: err = %v", name, body, err)
+			}
+		}
+	}
+	c, _ := recorded(t, `{"id":"x","artists":[],"release-groups":[],"recordings":[],"releases":[]}`)
+	for name, call := range calls(c) {
+		if err := call(); err != nil {
+			t.Errorf("%s of an empty answer: %v", name, err)
+		}
+	}
+}
+
+func TestOfficialReleasesFetchesEveryPage(t *testing.T) {
+	pages := map[string]string{
+		"0": `{"release-count":3,"releases":[{"id":"a"},{"id":"b"}]}`,
+		"2": `{"release-count":3,"releases":[{"id":"c"}]}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		if r.URL.Path != "/release" || q.Get("release-group") != "x" || q.Get("status") != "official" || q.Get("limit") != "100" || q.Has("inc") {
+			t.Errorf("url = %s", r.URL)
+		}
+		w.Write([]byte(pages[cmp.Or(q.Get("offset"), "0")]))
+	}))
+	defer srv.Close()
+	releases, err := NewWithHTTP(srv.URL, httpx.New(httpx.Options{})).OfficialReleases(t.Context(), "x")
+	if err != nil || len(releases) != 3 || releases[2].ID != "c" {
+		t.Fatalf("releases=%v err=%v", releases, err)
 	}
 }

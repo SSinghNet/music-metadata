@@ -2,6 +2,7 @@ package wikipedia
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
@@ -76,6 +77,9 @@ func (c *Client) Summary(ctx context.Context, wikidataID string) (Summary, error
 
 func (c *Client) englishTitle(ctx context.Context, wikidataID string) (string, error) {
 	var out struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
 		Entities map[string]struct {
 			Sitelinks map[string]struct {
 				Title string `json:"title"`
@@ -92,6 +96,12 @@ func (c *Client) englishTitle(ctx context.Context, wikidataID string) (string, e
 	}
 	if err := c.http.Get(ctx, c.wikidataURL+"?"+params.Encode(), &out); err != nil {
 		return "", err
+	}
+	if out.Error.Code == "no-such-entity" {
+		return "", nil
+	}
+	if out.Error.Code != "" || len(out.Entities) == 0 {
+		return "", fmt.Errorf("wikidata returned no entity, error code %q", out.Error.Code)
 	}
 	for _, entity := range out.Entities {
 		return entity.Sitelinks["enwiki"].Title, nil
