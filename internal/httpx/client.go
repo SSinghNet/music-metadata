@@ -22,7 +22,10 @@ const (
 	longestPause     = time.Hour
 )
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound = errors.New("not found")
+	errTooLarge = errors.New("the answer is too large")
+)
 
 type StatusError struct {
 	Host       string
@@ -128,7 +131,11 @@ func (c *Client) once(ctx context.Context, method, url string, body []byte, out 
 		}
 		return &StatusError{Host: req.URL.Host, Code: resp.StatusCode, RetryAfter: wait}
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(out); err != nil {
+	limited := &io.LimitedReader{R: resp.Body, N: maxResponseBytes}
+	if err := json.NewDecoder(limited).Decode(out); err != nil {
+		if limited.N <= 0 {
+			return &decodeError{errTooLarge}
+		}
 		if isPage := strings.Contains(resp.Header.Get("Content-Type"), "html"); isPage || !isBadJSON(err) {
 			return fmt.Errorf("read response from %s: %w", req.URL.Host, err)
 		}

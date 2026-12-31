@@ -208,3 +208,23 @@ func TestOversizedRequestsAreRejected(t *testing.T) {
 		t.Error("the service was called")
 	}
 }
+
+func TestInvalidTextInTheURLIsABadRequest(t *testing.T) {
+	service := &fakeService{}
+	_, url := start(t, service)
+	for path, want := range map[string]int{
+		"/v1/search?query=%ff":        400,
+		"/v1/releases/%ff":            400,
+		"/v1/search?query=%zz":        400,
+		"/v1/search?query=Bj%C3%B6rk": 200,
+		"/v1/releases/Bj%C3%B6rk":     200,
+	} {
+		service.search = nil
+		if code, body := request(t, "GET", url+path, ""); code != want {
+			t.Errorf("%s: %d %s", path, code, body)
+		}
+		if want == 400 && service.search != nil {
+			t.Errorf("%s: the service was called", path)
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -144,5 +145,15 @@ func TestRetryAfterReplacesExponentialBackoff(t *testing.T) {
 	}
 	if d := c.retryDelay(9, &StatusError{Code: 503}); d != maxRetryDelay {
 		t.Fatalf("cap: %v", d)
+	}
+}
+
+func TestDoesNotRetryAnAnswerOverTheLimit(t *testing.T) {
+	var calls atomic.Int32
+	body := []byte(`{"a":"` + strings.Repeat("a", maxResponseBytes) + `"}`)
+	url := serve(t, func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.Write(body) })
+	err := New(Options{Attempts: 3, Backoff: time.Millisecond}).Get(t.Context(), url, &struct{}{})
+	if !IsRejected(err) || calls.Load() != 1 {
+		t.Fatalf("err = %v after %d requests", err, calls.Load())
 	}
 }

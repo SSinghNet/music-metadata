@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
@@ -715,6 +716,56 @@ func TestAlbumNumberInBracketsNeedsTheSameArtistDateAndKind(t *testing.T) {
 			expectMatch(t, resp, c.want)
 			if resp.Match.GetEditionNote() != "" {
 				t.Errorf("edition note = %q", resp.Match.EditionNote)
+			}
+		})
+	}
+}
+
+type namesakes struct {
+	fakeCatalog
+	similar, equal int
+	lookups        int
+	filter         musicbrainz.ArtistFilter
+}
+
+func (n *namesakes) FindArtists(_ context.Context, name string) ([]musicbrainz.Artist, error) {
+	n.lookups++
+	var found []musicbrainz.Artist
+	for i := range n.similar {
+		found = append(found, musicbrainz.Artist{ID: fmt.Sprint(name, " similar ", i), Name: "The " + name})
+	}
+	for i := range n.equal {
+		found = append(found, musicbrainz.Artist{ID: fmt.Sprint(name, " equal ", i), Name: name})
+	}
+	return found, nil
+}
+
+func (n *namesakes) FindReleaseGroups(_ context.Context, _ string, filter musicbrainz.ArtistFilter) ([]musicbrainz.ReleaseGroup, error) {
+	n.filter = filter
+	return nil, nil
+}
+
+func TestSearchByArtistIDStaysShort(t *testing.T) {
+	many := []string{"Ana", "Bo", "Cy", "Dee", "Eve", "Flo", "Gus", "Hal"}
+	for _, c := range []struct {
+		name                         string
+		artists                      []string
+		similar, equal, ids, lookups int
+	}{
+		{"few namesakes", many[:2], 5, 5, 20, 2},
+		{"many similar names", many[:2], 20, 3, 6, 2},
+		{"only similar names", many[:1], 40, 0, 40, 1},
+		{"many equal names of one artist", many[:1], 0, 100, 100, 1},
+		{"many equal names of several artists", many[:4], 0, 100, 100, 4},
+		{"many artists", many, 0, 1, 5, 5},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			catalog := &namesakes{similar: c.similar, equal: c.equal}
+			if _, err := NewService(catalog).MatchRelease(t.Context(), &pb.MatchReleaseRequest{Title: "Harbor", Artists: c.artists, Kind: pb.ReleaseKind_RELEASE_KIND_ALBUM}); err != nil {
+				t.Fatal(err)
+			}
+			if len(catalog.filter.IDs) != c.ids || catalog.lookups != c.lookups {
+				t.Errorf("%d IDs after %d lookups, want %d after %d", len(catalog.filter.IDs), catalog.lookups, c.ids, c.lookups)
 			}
 		})
 	}

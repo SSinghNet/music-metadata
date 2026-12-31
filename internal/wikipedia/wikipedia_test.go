@@ -47,3 +47,21 @@ func TestSummaryIgnoresDisambiguationPage(t *testing.T) {
 		t.Fatalf("got=%+v err=%v", got, err)
 	}
 }
+
+func TestWikidataErrorIsNotAMissingPage(t *testing.T) {
+	for body, failed := range map[string]bool{
+		`{"error":{"code":"readonly","info":"The wiki is read-only."}}`: true,
+		`{}`:   true,
+		`null`: true,
+		`{"error":{"code":"no-such-entity","info":"No such entity."}}`: false,
+		`{"entities":{"Q1":{"id":"Q1","missing":""}}}`:                 false,
+		`{"entities":{"Q1":{"id":"Q1","sitelinks":{}}}}`:               false,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte(body)) }))
+		got, err := New(srv.URL, srv.URL, srv.URL, "").Summary(t.Context(), "Q1")
+		srv.Close()
+		if (err != nil) != failed || got != (Summary{}) {
+			t.Errorf("%s: got=%+v err=%v", body, got, err)
+		}
+	}
+}
