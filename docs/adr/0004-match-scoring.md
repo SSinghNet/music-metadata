@@ -41,6 +41,7 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 - Bracketed notes in scraped artist names are ignored at a small cost.
 - Spellings such as "V/A" and "Various" are read as "Various Artists".
 - If nothing matches by name, artists are looked up by name, alias and sort name, and the search is repeated with their IDs.
+- Only the first 5 artists are looked up. If more than 25 IDs are found, only artists with exactly the scraped name, as name, alias or sort name, are kept where there are any, and at most 100 IDs, shared evenly between the artists.
 - Tracks skip live and unofficial releases, then prefer the earliest release, then the one named after the track.
 - Remaining ties go to the lowest ID, because MusicBrainz returns equal results in varying order and has duplicate entries.
 - Rules describe a kind of difference. Exceptions for single titles or artists are not added.
@@ -50,6 +51,7 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 - A live track released only on a live album is not matched.
 - Without `reference_date`, releases with the same title and artist cannot be told apart, and longer titles are not accepted.
 - An unmatched release costs extra requests for the artist lookup.
+- The limits on that lookup were added on 2026-12-31. Three artists with very common names made an address of over 12,000 characters, and 32 artists needed 33 requests, more than the 30 seconds of a call allow at one a second. A release found only through an ID that was left out is not matched.
 - The wording rules for soundtracks, excluded releases with the same title, "the", subtitles and one-word titles were added on 2026-12-29. A check found "Easy Rider" matched to the soundtrack of "Deep Cover", the DJ mix "DJ-Kicks" by Djrum matched to an EP of the same title, and releases missed for these differences.
 - The rules for album numbers and doubtful matches were added on 2026-12-30. An import missed "The Montreux Years" by Roberta Flack, "VOLUMES: ONE" by Bon Iver, "American Football (LP4)", "CIANI/ORKEST" by Suzanne Ciani with two others, and "Deuce" by Manu Delago and Max ZT.
 - The rules for written numbers, versions and voicing marks were added on 2026-12-31. An audit found that long titles differing only in a Roman numeral, a number word or "(Live)" scored above 0.8, and that "ガラス" equalled "カラス". The title scores of 518 scraped or imported releases that were matched after a first miss did not change.

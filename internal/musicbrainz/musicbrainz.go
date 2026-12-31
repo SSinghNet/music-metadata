@@ -2,6 +2,7 @@ package musicbrainz
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
@@ -22,6 +23,8 @@ const (
 	callerDeadline    = 30 * time.Second
 	attempts          = int(callerDeadline / requestInterval)
 )
+
+var errIncomplete = errors.New("musicbrainz returned an incomplete answer")
 
 type Client struct {
 	baseURL string
@@ -49,7 +52,7 @@ func (c *Client) SearchArtists(ctx context.Context, text string, limit, offset i
 		Artists []Artist `json:"artists"`
 	}
 	err := c.search(ctx, "artist", Escape(text), limit, offset, &out)
-	return Page[Artist]{Items: out.Artists, Total: out.Count}, err
+	return Page[Artist]{Items: out.Artists, Total: out.Count}, complete(out.Artists != nil, err)
 }
 
 func (c *Client) SearchReleaseGroups(ctx context.Context, text string, types []string, limit, offset int) (Page[ReleaseGroup], error) {
@@ -66,7 +69,7 @@ func (c *Client) SearchRecordings(ctx context.Context, text string, limit, offse
 		Recordings []Recording `json:"recordings"`
 	}
 	err := c.search(ctx, "recording", everyWord(text, recordingField)+" AND status:official", limit, offset, &out)
-	return Page[Recording]{Items: out.Recordings, Total: out.Count}, err
+	return Page[Recording]{Items: out.Recordings, Total: out.Count}, complete(out.Recordings != nil, err)
 }
 
 func everyWord(text string, anyField func(terms string) string) string {
@@ -97,7 +100,7 @@ func (c *Client) FindArtists(ctx context.Context, name string) ([]Artist, error)
 		Artists []Artist `json:"artists"`
 	}
 	err := c.search(ctx, "artist", "artist:"+phrase+" OR alias:"+phrase+" OR sortname:"+phrase, MaxPageSize, 0, &out)
-	return out.Artists, err
+	return out.Artists, complete(out.Artists != nil, err)
 }
 
 func (c *Client) FindReleaseGroups(ctx context.Context, title string, artists ArtistFilter) ([]ReleaseGroup, error) {
@@ -118,7 +121,7 @@ func (c *Client) FindEditions(ctx context.Context, releaseGroupID, note string) 
 	terms := ":(" + Escape(note) + ")"
 	query := "rgid:" + releaseGroupID + " AND (release" + terms + " OR comment" + terms + ")"
 	err := c.search(ctx, "release", query, MaxPageSize, 0, &out)
-	return out.Releases, err
+	return out.Releases, complete(out.Releases != nil, err)
 }
 
 func (c *Client) FindRecordings(ctx context.Context, title string, artists ArtistFilter) ([]Recording, error) {
@@ -128,76 +131,65 @@ func (c *Client) FindRecordings(ctx context.Context, title string, artists Artis
 	query := "recording:(" + Escape(title) + ") AND " + artists.clause() +
 		" AND status:official AND NOT secondarytype:live"
 	err := c.search(ctx, "recording", query, MaxPageSize, 0, &out)
-	return out.Recordings, err
+	return out.Recordings, complete(out.Recordings != nil, err)
 }
 
 func (c *Client) Artist(ctx context.Context, id string) (Artist, error) {
 	var out Artist
 	err := c.get(ctx, "artist/"+url.PathEscape(id), url.Values{"inc": {"aliases genres ratings url-rels"}}, &out)
-	return out, err
+	return out, complete(out.ID != "", err)
 }
 
 func (c *Client) Label(ctx context.Context, id string) (Label, error) {
 	var out Label
 	err := c.get(ctx, "label/"+url.PathEscape(id), url.Values{"inc": {"label-rels url-rels"}}, &out)
-	return out, err
+	return out, complete(out.ID != "", err)
 }
 
 func (c *Client) ReleaseGroup(ctx context.Context, id string) (ReleaseGroup, error) {
 	var out ReleaseGroup
 	params := url.Values{"inc": {"artist-credits releases genres ratings url-rels"}}
 	err := c.get(ctx, "release-group/"+url.PathEscape(id), params, &out)
-	return out, err
+	return out, complete(out.ID != "", err)
 }
 
 func (c *Client) OfficialReleases(ctx context.Context, releaseGroupID string) ([]Release, error) {
-	var out struct {
-		Releases []Release `json:"releases"`
-	}
-	err := c.get(ctx, "release", url.Values{
-		"release-group": {releaseGroupID},
-		"status":        {"official"},
-		"limit":         {strconv.Itoa(MaxPageSize)},
-	}, &out)
-	return out.Releases, err
+	return c.browseReleases(ctx, url.Values{"release-group": {releaseGroupID}, "status": {"official"}})
 }
 
 func (c *Client) Release(ctx context.Context, id string) (Release, error) {
 	var out Release
 	params := url.Values{"inc": {"artist-credits labels recordings release-groups"}}
 	err := c.get(ctx, "release/"+url.PathEscape(id), params, &out)
-	return out, err
+	return out, complete(out.ID != "", err)
 }
 
 func (c *Client) Recording(ctx context.Context, id string) (Recording, error) {
 	var out Recording
 	params := url.Values{"inc": {"artist-credits releases release-groups"}}
 	err := c.get(ctx, "recording/"+url.PathEscape(id), params, &out)
-	return out, err
+	return out, complete(out.ID != "", err)
 }
 
 func (c *Client) RecordingReleases(ctx context.Context, recordingID string) ([]Release, error) {
-	return c.browseReleases(ctx, "recording", recordingID, "artist-credits release-groups")
+	return c.browseReleases(ctx, url.Values{"recording": {recordingID}, "inc": {"artist-credits release-groups"}})
 }
 
 func (c *Client) ReleaseGroupReleases(ctx context.Context, releaseGroupID string) ([]Release, error) {
-	return c.browseReleases(ctx, "release-group", releaseGroupID, "media")
+	return c.browseReleases(ctx, url.Values{"release-group": {releaseGroupID}, "inc": {"media"}})
 }
 
-func (c *Client) browseReleases(ctx context.Context, by, id, include string) ([]Release, error) {
+func (c *Client) browseReleases(ctx context.Context, params url.Values) ([]Release, error) {
 	var all []Release
+	params.Set("limit", strconv.Itoa(MaxPageSize))
 	for {
 		var page struct {
 			Count    int       `json:"release-count"`
 			Releases []Release `json:"releases"`
 		}
-		err := c.get(ctx, "release", url.Values{
-			by:       {id},
-			"inc":    {include},
-			"limit":  {strconv.Itoa(MaxPageSize)},
-			"offset": {strconv.Itoa(len(all))},
-		}, &page)
-		if err != nil {
+		params.Set("offset", strconv.Itoa(len(all)))
+		err := c.get(ctx, "release", params, &page)
+		if err = complete(page.Releases != nil, err); err != nil {
 			return nil, err
 		}
 		all = append(all, page.Releases...)
@@ -223,7 +215,7 @@ func (c *Client) ArtistReleaseGroups(ctx context.Context, artistID string, types
 		params.Set("type", strings.Join(types, "|"))
 	}
 	err := c.get(ctx, "release-group", params, &out)
-	return Page[ReleaseGroup]{Items: out.ReleaseGroups, Total: out.Count}, err
+	return Page[ReleaseGroup]{Items: out.ReleaseGroups, Total: out.Count}, complete(out.ReleaseGroups != nil, err)
 }
 
 func (c *Client) searchReleaseGroups(ctx context.Context, query string, limit, offset int) (Page[ReleaseGroup], error) {
@@ -232,7 +224,7 @@ func (c *Client) searchReleaseGroups(ctx context.Context, query string, limit, o
 		ReleaseGroups []ReleaseGroup `json:"release-groups"`
 	}
 	err := c.search(ctx, "release-group", query, limit, offset, &out)
-	return Page[ReleaseGroup]{Items: out.ReleaseGroups, Total: out.Count}, err
+	return Page[ReleaseGroup]{Items: out.ReleaseGroups, Total: out.Count}, complete(out.ReleaseGroups != nil, err)
 }
 
 func (c *Client) search(ctx context.Context, entity, query string, limit, offset int, out any) error {
@@ -246,6 +238,13 @@ func (c *Client) search(ctx context.Context, entity, query string, limit, offset
 func (c *Client) get(ctx context.Context, path string, params url.Values, out any) error {
 	params.Set("fmt", "json")
 	return c.http.Get(ctx, c.baseURL+"/"+path+"?"+params.Encode(), out)
+}
+
+func complete(answered bool, err error) error {
+	if err == nil && !answered {
+		return errIncomplete
+	}
+	return err
 }
 
 type ArtistFilter struct {

@@ -20,6 +20,9 @@ import (
 const (
 	matchThreshold      = 0.8
 	maxCandidates       = 5
+	maxArtistLookups    = 5
+	manyArtistIDs       = 25
+	maxArtistIDs        = 100
 	decoratedTitleScore = 0.95
 	differentNumberCap  = 0.5
 	otherVersionCap     = 0.5
@@ -268,7 +271,7 @@ func matched(candidates []candidate) bool {
 func (s *Service) resolveArtists(ctx context.Context, wanted wantedRelease) (wantedRelease, error) {
 	resolved := wanted
 	resolved.artists = slices.Clone(wanted.artists)
-	for i, artist := range resolved.artists {
+	for i, artist := range resolved.artists[:min(len(resolved.artists), maxArtistLookups)] {
 		if artist.name == variousArtists {
 			continue
 		}
@@ -284,6 +287,15 @@ func (s *Service) resolveArtists(ctx context.Context, wanted wantedRelease) (wan
 			if similarity == 1 {
 				resolved.artists[i].exactIDs = append(resolved.artists[i].exactIDs, f.ID)
 			}
+		}
+	}
+	if len(resolved.artistIDs()) > manyArtistIDs {
+		for i, artist := range resolved.artists {
+			ids := artist.ids
+			if len(artist.exactIDs) > 0 {
+				ids = artist.exactIDs
+			}
+			resolved.artists[i].ids = ids[:min(len(ids), maxArtistIDs/min(len(resolved.artists), maxArtistLookups))]
 		}
 	}
 	return resolved, nil

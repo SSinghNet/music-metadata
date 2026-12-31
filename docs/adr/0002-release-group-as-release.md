@@ -17,4 +17,4 @@ The title rule was added on 2026-12-27, after "wor$t man in america" got its tra
 ## Consequences
 
 - The edition can be a regional pressing. For OK Computer it is the Japanese one.
-- A lookup returns at most 25 pressings, so larger groups need an extra request to list the official ones.
+- A lookup returns at most 25 pressings, so larger groups need an extra request for each 100 official ones.

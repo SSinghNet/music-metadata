@@ -5,8 +5,10 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
 	"github.com/grpc-ecosystem/grpc-gateway/v2/runtime"
@@ -60,9 +62,23 @@ func NewGateway(ctx context.Context, conn *grpc.ClientConn) (http.Handler, error
 			MarshalOptions:   protojson.MarshalOptions{UseProtoNames: true, EmitDefaultValues: true},
 			UnmarshalOptions: protojson.UnmarshalOptions{DiscardUnknown: true},
 		}),
+		runtime.WithMiddlewares(rejectInvalidUTF8),
 		runtime.WithHealthzEndpoint(grpc_health_v1.NewHealthClient(conn)),
 	)
 	return http.MaxBytesHandler(mux, maxRequestBytes), pb.RegisterMetadataServiceHandler(ctx, mux, conn)
+}
+
+func rejectInvalidUTF8(next runtime.HandlerFunc) runtime.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, params map[string]string) {
+		query, err := url.QueryUnescape(r.URL.RawQuery)
+		if err == nil && utf8.ValidString(query) && utf8.ValidString(r.URL.Path) {
+			next(w, r, params)
+			return
+		}
+		mux := runtime.NewServeMux()
+		_, marshaler := runtime.MarshalerForRequest(mux, r)
+		runtime.HTTPError(r.Context(), mux, marshaler, w, r, status.Error(codes.InvalidArgument, "the URL must be valid UTF-8 with valid percent-encoding"))
+	}
 }
 
 func (h *handler) Search(ctx context.Context, req *pb.SearchRequest) (*pb.SearchResponse, error) {
