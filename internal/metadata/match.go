@@ -5,6 +5,7 @@ import (
 	"context"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -21,6 +22,7 @@ const (
 	maxCandidates       = 5
 	decoratedTitleScore = 0.95
 	differentNumberCap  = 0.5
+	otherVersionCap     = 0.5
 	singleForAlbumScore = 0.7
 	extendedNameScore   = 0.85
 	doubtfulMatchScore  = matchThreshold
@@ -28,6 +30,8 @@ const (
 	minExtendedLength   = 3
 	closeDateRange      = 90 * 24 * time.Hour
 	sameReleaseRange    = 14 * 24 * time.Hour
+	voicedMark          = '\u3099'
+	semiVoicedMark      = '\u309a'
 	variousArtists      = "Various Artists"
 	seriesNumber        = `(\d{1,3}|[ivx]+|one|two|three|four|five)`
 	monthName           = `\b(jan(uary)?|feb(ruary)?|mar(ch)?|apr(il)?|may|june?|july?|aug(ust)?|sept?(ember)?|oct(ober)?|nov(ember)?|dec(ember)?)\b\.?`
@@ -54,6 +58,23 @@ var (
 	connectors  = map[string]bool{"and": true, "feat": true, "ft": true, "featuring": true, "with": true, "x": true}
 	articles    = map[string]bool{"a": true, "an": true, "the": true}
 	bandArticle = map[string]bool{"the": true}
+)
+
+var (
+	extraTracks = regexp.MustCompile(`(?i)\b(deluxe|special|expanded|anniversary|bonus)\b`)
+	afterMain   = regexp.MustCompile(`:\s|\s[-–—]\s`)
+	versions    = map[string]*regexp.Regexp{
+		"Live":         regexp.MustCompile(`(?i)\blive\b`),
+		"Remix":        regexp.MustCompile(`(?i)\bremix(es|ed)?\b`),
+		"Demo":         regexp.MustCompile(`(?i)\bdemos?\b`),
+		"Acoustic":     regexp.MustCompile(`(?i)\bacoustic\b`),
+		"Instrumental": regexp.MustCompile(`(?i)\binstrumentals?\b`),
+		"Sped up":      regexp.MustCompile(`(?i)\bsped\b`),
+		"Slowed":       regexp.MustCompile(`(?i)\bslowed\b`),
+	}
+	romanNumeral = regexp.MustCompile(`^(x{0,3})(ix|iv|v?i{0,3})$`)
+	numberWords  = []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"}
+	seriesWords  = map[string]bool{"vol": true, "volume": true, "part": true, "pt": true, "side": true, "disc": true, "act": true, "book": true, "chapter": true, "episode": true, "no": true}
 )
 
 type candidate struct {
@@ -188,12 +209,15 @@ func (s *Service) requestedEdition(ctx context.Context, wanted wantedRelease, ca
 }
 
 func missingNote(wanted, found string) string {
-	present := strings.Fields(withoutArticles(found))
+	lacks := func(found, note string) bool {
+		present := strings.Fields(withoutArticles(found))
+		return slices.ContainsFunc(strings.Fields(withoutArticles(note)), func(w string) bool { return !slices.Contains(present, w) })
+	}
 	missing := func(note string) bool {
 		if !strings.ContainsFunc(note, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
 			return false
 		}
-		return slices.ContainsFunc(strings.Fields(withoutArticles(note)), func(w string) bool { return !slices.Contains(present, w) })
+		return lacks(found, note) && lacks(withDigits(found), withDigits(note))
 	}
 	for _, bracket := range anyBracket.FindAllString(wanted, -1) {
 		note := strings.Trim(strings.TrimSpace(bracket), "()[]")
@@ -308,6 +332,34 @@ func (w wantedRelease) titleSimilarity(found string, credits []musicbrainz.Artis
 	return best
 }
 
+func (w wantedRelease) isOtherVersion(found string, secondaryTypes []string) bool {
+	return namesMissingVersion(w.title, found, secondaryTypes) || namesMissingVersion(found, w.title, nil)
+}
+
+func namesMissingVersion(title, other string, otherTypes []string) bool {
+	var notes []string
+	for _, note := range anyBracket.FindAllString(title, -1) {
+		if !extraTracks.MatchString(note) {
+			notes = append(notes, note)
+		}
+	}
+	main := anyBracket.ReplaceAllString(title, "")
+	if at := afterMain.FindStringIndex(main); at != nil {
+		if !extraTracks.MatchString(main[at[0]:]) {
+			notes = append(notes, main[at[0]:])
+		}
+		main = main[:at[0]]
+	}
+	named := strings.Join(notes, " ")
+	for kind, words := range versions {
+		inBoth := len(words.FindAllString(other, -1)) > len(words.FindAllString(main, -1))
+		if words.MatchString(named) && !inBoth && !slices.Contains(otherTypes, kind) {
+			return true
+		}
+	}
+	return false
+}
+
 func (w wantedRelease) partlyTitled(rg musicbrainz.ReleaseGroup) bool {
 	if isVariant(rg) {
 		return false
@@ -388,7 +440,11 @@ func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]
 	for _, rg := range groups {
 		near := wanted.releasedWithin(rg.FirstReleaseDate, closeDateRange)
 		title := wanted.titleSimilarity(rg.Title, rg.ArtistCredit)
-		extended := title < extendedNameScore && wanted.partlyTitled(rg)
+		otherVersion := wanted.isOtherVersion(rg.Title, rg.SecondaryTypes)
+		if otherVersion {
+			title = min(title, otherVersionCap)
+		}
+		extended := !otherVersion && title < extendedNameScore && wanted.partlyTitled(rg)
 		if extended {
 			title = extendedNameScore
 		}
@@ -445,6 +501,9 @@ func (s *Service) trackCandidates(ctx context.Context, wanted wantedRelease) ([]
 	var all []candidate
 	for _, recording := range recordings {
 		title := wanted.titleSimilarity(recording.Title, nil)
+		if wanted.isOtherVersion(recording.Title+" ("+recording.Disambiguation+")", nil) {
+			title = min(title, otherVersionCap)
+		}
 		for _, release := range recording.Releases {
 			if release.Status != "Official" || release.ReleaseGroup.ID == "" {
 				continue
@@ -556,11 +615,50 @@ func withJoinedWords(title string) string {
 }
 
 func wordingSimilarity(wanted, found string) float64 {
-	return max(
-		similarity(normalize(wanted), normalize(found)),
-		similarity(normalize(baseTitle(wanted)), normalize(baseTitle(found)))*decoratedTitleScore,
+	wantedBase, foundBase := withDigits(baseTitle(wanted)), withDigits(baseTitle(found))
+	wanted, found = withDigits(wanted), withDigits(found)
+	score := max(
+		similarity(wanted, found),
+		similarity(wantedBase, foundBase)*decoratedTitleScore,
 		similarity(withoutArticles(wanted), withoutArticles(found))*decoratedTitleScore,
 	)
+	if !slices.Equal(numbers(wantedBase), numbers(foundBase)) {
+		return min(score, differentNumberCap)
+	}
+	return score
+}
+
+func withDigits(title string) string {
+	words := strings.Fields(normalize(title))
+	named := false
+	for i, word := range words {
+		inSeries := i > 0 && seriesWords[words[i-1]]
+		last := named && i == len(words)-1
+		named = named || !articles[word]
+		number := romanValue(word)
+		if len(word) < 2 && !inSeries && !last {
+			number = 0
+		}
+		if inSeries || last {
+			number = max(number, slices.Index(numberWords, word)+1)
+		}
+		if inSeries && len(word) == 1 {
+			number = max(number, strings.Index("abcd", word)+1)
+		}
+		if number > 0 {
+			words[i] = strconv.Itoa(number)
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+func romanValue(word string) int {
+	groups := romanNumeral.FindStringSubmatch(word)
+	if groups == nil {
+		return 0
+	}
+	units := slices.Index([]string{"", "i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"}, groups[2])
+	return 10*len(groups[1]) + units
 }
 
 func plainSoundtrack(title string) string {
@@ -628,14 +726,14 @@ func normalize(text string) string {
 		switch {
 		case r == '&':
 			b.WriteString(" and ")
-		case unicode.IsLetter(r) || unicode.IsNumber(r):
+		case unicode.IsLetter(r) || unicode.IsNumber(r) || r == voicedMark || r == semiVoicedMark:
 			b.WriteRune(r)
 		case r == '\'' || r == '’' || unicode.Is(unicode.Mn, r):
 		default:
 			b.WriteByte(' ')
 		}
 	}
-	return cmp.Or(strings.Join(strings.Fields(b.String()), " "), strings.ToLower(strings.TrimSpace(text)))
+	return cmp.Or(strings.Join(strings.Fields(norm.NFC.String(b.String())), " "), strings.ToLower(strings.TrimSpace(text)))
 }
 
 func withoutConnectors(text string) string { return withoutWords(text, connectors) }
