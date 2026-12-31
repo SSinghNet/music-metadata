@@ -71,14 +71,23 @@ func NewGateway(ctx context.Context, conn *grpc.ClientConn) (http.Handler, error
 func rejectInvalidUTF8(next runtime.HandlerFunc) runtime.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request, params map[string]string) {
 		query, err := url.QueryUnescape(r.URL.RawQuery)
-		if err == nil && utf8.ValidString(query) && utf8.ValidString(r.URL.Path) {
+		if err == nil && utf8.ValidString(query) && utf8.ValidString(r.URL.Path) && isValidForm(r.PostForm) {
 			next(w, r, params)
 			return
 		}
 		mux := runtime.NewServeMux()
 		_, marshaler := runtime.MarshalerForRequest(mux, r)
-		runtime.HTTPError(r.Context(), mux, marshaler, w, r, status.Error(codes.InvalidArgument, "the URL must be valid UTF-8 with valid percent-encoding"))
+		runtime.HTTPError(r.Context(), mux, marshaler, w, r, status.Error(codes.InvalidArgument, "the URL and form must be valid UTF-8 with valid percent-encoding"))
 	}
+}
+
+func isValidForm(form url.Values) bool {
+	for _, values := range form {
+		if slices.ContainsFunc(values, func(v string) bool { return !utf8.ValidString(v) }) {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *handler) Search(ctx context.Context, req *pb.SearchRequest) (*pb.SearchResponse, error) {

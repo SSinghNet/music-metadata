@@ -228,3 +228,25 @@ func TestInvalidTextInTheURLIsABadRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestInvalidTextInAFormIsABadRequest(t *testing.T) {
+	service := &fakeService{}
+	_, url := start(t, service)
+	post := func(path, body string) int {
+		resp, err := http.Post(url+path, "application/x-www-form-urlencoded", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := post("/v1/search", "query=%ff"); code != 400 || service.search != nil {
+		t.Errorf("invalid text: %d %v", code, service.search)
+	}
+	if code := post("/v1/search", "query=Bj%C3%B6rk"); code != 200 || service.search.GetQuery() != "Bj\u00f6rk" {
+		t.Errorf("valid text: %d %v", code, service.search)
+	}
+	if code := post("/v1/releases:match", `{"title":"Igor"}`); code != 200 || service.match.GetTitle() != "Igor" {
+		t.Errorf("JSON sent as a form: %d %v", code, service.match)
+	}
+}
