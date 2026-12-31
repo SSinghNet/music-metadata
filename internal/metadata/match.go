@@ -64,6 +64,7 @@ var (
 )
 
 var (
+	addedTracks = regexp.MustCompile(`(?i)\b(edition|remaster|remastered)\s*(?:\+|\b(?:with|plus)\b)\s*(?:demos|remixes|instrumentals|(?:live|demo|acoustic|instrumental|remix)\s+(?:tracks|songs|recordings|versions))\b`)
 	extraTracks = regexp.MustCompile(`(?i)\b(deluxe|special|expanded|anniversary|bonus)\b`)
 	afterMain   = regexp.MustCompile(`:\s|\s[-–—]\s`)
 	versions    = map[string]*regexp.Regexp{
@@ -349,6 +350,7 @@ func (w wantedRelease) isOtherVersion(found string, secondaryTypes []string) boo
 }
 
 func namesMissingVersion(title, other string, otherTypes []string) bool {
+	title = addedTracks.ReplaceAllString(title, "$1")
 	var notes []string
 	for _, note := range anyBracket.FindAllString(title, -1) {
 		if !extraTracks.MatchString(note) {
@@ -634,7 +636,8 @@ func wordingSimilarity(wanted, found string) float64 {
 		similarity(wantedBase, foundBase)*decoratedTitleScore,
 		similarity(withoutArticles(wanted), withoutArticles(found))*decoratedTitleScore,
 	)
-	if !slices.Equal(numbers(wantedBase), numbers(foundBase)) {
+	sameWords := withoutArticles(wanted) == withoutArticles(found)
+	if !sameWords && !slices.Equal(numbers(wantedBase), numbers(foundBase)) {
 		return min(score, differentNumberCap)
 	}
 	return score
@@ -644,6 +647,9 @@ func withDigits(title string) string {
 	words := strings.Fields(normalize(title))
 	named := false
 	for i, word := range words {
+		if word == "one" && i > 0 && words[i-1] == "no" {
+			continue
+		}
 		inSeries := i > 0 && seriesWords[words[i-1]]
 		last := named && i == len(words)-1
 		named = named || !articles[word]
