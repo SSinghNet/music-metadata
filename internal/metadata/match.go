@@ -62,6 +62,9 @@ var (
 	connectors  = map[string]bool{"and": true, "feat": true, "ft": true, "featuring": true, "with": true, "x": true}
 	articles    = map[string]bool{"a": true, "an": true, "the": true}
 	bandArticle = map[string]bool{"the": true}
+	guestNote   = regexp.MustCompile(`(?i)^\s*[(\[]\s*(feat|ft|featuring|with)\b`)
+	joiners     = []string{"", "vs", "y"}
+	strokes     = strings.NewReplacer("ø", "o", "ł", "l", "đ", "d", "ð", "d", "þ", "th", "ı", "i", "æ", "ae", "œ", "oe", "ß", "ss")
 	numberOne   = regexp.MustCompile(`(?i)\bno\.\s*one\b`)
 )
 
@@ -347,19 +350,21 @@ func (w wantedRelease) namesArtists(credits []musicbrainz.ArtistCredit, near boo
 
 func (w wantedRelease) joinsArtists(credits []musicbrainz.ArtistCredit) bool {
 	wanted := joinedNames(w.artists)
-	if withoutConnectors(wanted) == withoutConnectors(creditedText(credits)) {
+	if letters(withoutConnectors(wanted)) == letters(withoutConnectors(creditedText(credits))) {
 		return true
 	}
-	plain := func(name string) string { return withoutWords(withoutConnectors(name), bandArticle) }
+	plain := func(name string) string { return letters(withoutWords(withoutConnectors(name), bandArticle)) }
 	wanted = plain(wanted)
 	starts := []string{""}
 	for _, c := range credits {
 		var ends []string
 		for _, name := range provenNames(c) {
 			for _, start := range starts {
-				end := strings.TrimSpace(start + " " + plain(name))
-				if strings.HasPrefix(wanted+" ", end+" ") && !slices.Contains(ends, end) {
-					ends = append(ends, end)
+				for _, joiner := range joiners {
+					end := start + joiner + plain(name)
+					if (start != "" || joiner == "") && strings.HasPrefix(wanted, end) && !slices.Contains(ends, end) {
+						ends = append(ends, end)
+					}
 				}
 			}
 		}
@@ -706,6 +711,9 @@ func wordingSimilarity(wanted, found string) float64 {
 func namesMissingVolume(title, other string) bool {
 	present := strings.Fields(withDigits(other))
 	for _, note := range bracketed.FindAllString(title, -1) {
+		if guestNote.MatchString(note) {
+			continue
+		}
 		words := strings.Fields(withDigits(note))
 		for i := 1; i < len(words); i++ {
 			if seriesWords[words[i-1]] && slices.Equal(numbers(words[i]), words[i:i+1]) && !slices.Contains(present, words[i]) {
@@ -806,9 +814,9 @@ func (w wantedArtist) isNamed(credit musicbrainz.ArtistCredit, near bool) bool {
 		return true
 	}
 	return slices.ContainsFunc(provenNames(credit), func(name string) bool {
-		return normalize(name) == normalize(w.name) ||
-			normalize(name) == normalize(withoutBrackets(w.name)) ||
-			withoutWords(name, bandArticle) == withoutWords(w.name, bandArticle) ||
+		return letters(name) == letters(w.name) ||
+			letters(name) == letters(withoutBrackets(w.name)) ||
+			letters(withoutWords(name, bandArticle)) == letters(withoutWords(w.name, bandArticle)) ||
 			near && extends(w.name, name)
 	})
 }
@@ -844,7 +852,7 @@ func baseTitle(title string) string {
 
 func normalize(text string) string {
 	var b strings.Builder
-	for _, r := range norm.NFKD.String(strings.ToLower(text)) {
+	for _, r := range norm.NFKD.String(strokes.Replace(strings.ToLower(text))) {
 		switch {
 		case r == '&':
 			b.WriteString(" and ")
@@ -857,6 +865,8 @@ func normalize(text string) string {
 	}
 	return cmp.Or(strings.Join(strings.Fields(norm.NFC.String(b.String())), " "), strings.ToLower(strings.TrimSpace(text)))
 }
+
+func letters(text string) string { return strings.ReplaceAll(normalize(text), " ", "") }
 
 func withoutConnectors(text string) string { return withoutWords(text, connectors) }
 

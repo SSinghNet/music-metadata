@@ -63,6 +63,15 @@ func TestSimilarArtistNeedsProof(t *testing.T) {
 		{"credited name", []string{"Jon Lindqvist"}, []musicbrainz.ArtistCredit{{Name: "Jon Lindqvist", Artist: musicbrainz.Artist{Name: "John Lindqvist"}}}, "1999", nil, true},
 
 		{"case, accents and punctuation", []string{"BJORK-GUDMUNDS"}, credit("Björk Gudmunds"), "1999", nil, true},
+		{"no slash", []string{"ACDC"}, credit("AC/DC"), "1999", nil, true},
+		{"no dash before a number", []string{"Blink182"}, credit("Blink-182"), "1999", nil, true},
+		{"no dash", []string{"JayZ"}, credit("Jay-Z"), "1999", nil, true},
+		{"one dash less", []string{"Wutang Clan"}, credit("Wu-Tang Clan"), "1999", nil, true},
+		{"left quote", []string{"D‘Angelo"}, credit("D'Angelo"), "1999", nil, true},
+		{"accent as an apostrophe", []string{"Destiny´s Child"}, credit("Destiny's Child"), "1999", nil, true},
+		{"no dash in joined names", []string{"JayZ and Jon Lindqvist"}, credit("Jay-Z", "Jon Lindqvist"), "1999", nil, true},
+		{"o with a stroke", []string{"Jorgen Lindqvist"}, credit("Jørgen Lindqvist"), "1999", nil, true},
+		{"l with a stroke", []string{"Michal"}, credit("Michał"), "1999", nil, true},
 		{"and", []string{"Harbor and Sons"}, credit("Harbor & Sons"), "1999", nil, true},
 		{"article", []string{"Red Pines"}, credit("The Red Pines"), "1999", nil, true},
 		{"bracketed note", []string{"Mira (Jo B. Lane)"}, credit("Mira"), "1999", nil, true},
@@ -71,6 +80,9 @@ func TestSimilarArtistNeedsProof(t *testing.T) {
 		{"every artist the same", []string{"Ana", "Bo"}, credit("Bo", "Ana"), "1999", nil, true},
 		{"artists joined in one name", []string{"Ana Reyes feat. The Northern Pines"}, credit("Ana Reyes", "Northern Pines"), "1999", nil, true},
 		{"joined names with an alias", []string{"Ana Reyes and Jon Lindqvist"}, []musicbrainz.ArtistCredit{aliased("Ana Reyes", ""), aliased("John Lindqvist", "", "Jon Lindqvist")}, "1999", nil, true},
+		{"joined with vs.", []string{"Ana Reyes vs. Jon Lindqvist"}, credit("Ana Reyes", "Jon Lindqvist"), "1999", nil, true},
+		{"joined with y", []string{"Ana Reyes y Jon Lindqvist"}, credit("Ana Reyes", "Jon Lindqvist"), "1999", nil, true},
+		{"joiner that is part of a name", []string{"Y La Harbor Orchestra"}, credit("La Harbor Orchestra"), "1999", nil, false},
 		{"joined names, one only similar", []string{"Ana Reyes and Jon Lindqvist"}, credit("Ana Reyes", "John Lindqvist"), "1999", nil, false},
 		{"joined names, one not named", []string{"The Northern Pines and Sons"}, credit("The Northern Pines", "Sons", "Bo"), "1999", nil, false},
 		{"one of two only similar", []string{"Ana", "The Beaches"}, credit("Ana", "The Beatles"), "1999", nil, false},
@@ -140,5 +152,19 @@ func TestSimilarArtistFoundByIDNeedsProof(t *testing.T) {
 		if err != nil || (resp.Match != nil) != want {
 			t.Errorf("%s: resp = %v, err = %v", released, resp, err)
 		}
+	}
+}
+
+func TestWeakCandidateDoesNotStopTheSearchByAlias(t *testing.T) {
+	artist := musicbrainz.Artist{ID: "a1", Name: "山田花子", SortName: "Yamada, Hanako"}
+	catalog := &fakeCatalog{
+		groups:           musicbrainz.Page[musicbrainz.ReleaseGroup]{Items: []musicbrainz.ReleaseGroup{{ID: "weak", Title: "Home", ArtistCredit: credit("Somebody")}}},
+		artists:          musicbrainz.Page[musicbrainz.Artist]{Items: []musicbrainz.Artist{artist}},
+		groupsByArtistID: []musicbrainz.ReleaseGroup{{ID: "right", Title: "Home", ArtistCredit: []musicbrainz.ArtistCredit{{Name: artist.Name, Artist: artist}}}},
+	}
+	resp, err := NewService(catalog).MatchRelease(t.Context(), &pb.MatchReleaseRequest{
+		Title: "Home", Artists: []string{"Hanako Yamada"}, Kind: pb.ReleaseKind_RELEASE_KIND_ALBUM})
+	if err != nil || resp.Match.GetRelease().GetId() != "right" {
+		t.Fatalf("resp = %v, err = %v", resp, err)
 	}
 }
