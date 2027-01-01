@@ -151,7 +151,11 @@ func intercept(ctx context.Context, req any, info *grpc.UnaryServerInfo, next gr
 	if slices.Contains(grpcmetadata.ValueFromIncomingContext(ctx, priorityKey), backgroundPriority) {
 		ctx = httpx.WithBackground(ctx)
 	}
-	resp, err := next(ctx, req)
+	var resp any
+	err := metadata.Guard(func() (err error) {
+		resp, err = next(ctx, req)
+		return err
+	})()
 	if err != nil {
 		return nil, toStatus(info.FullMethod, err)
 	}

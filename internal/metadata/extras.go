@@ -24,11 +24,17 @@ func (l ListenBrainz) Artist(ctx context.Context, subject Subject) (*pb.Artist, 
 	var popularityErr, similarErr error
 	var group errgroup.Group
 	group.Go(func() error {
-		popularity, popularityErr = l.Client.ArtistPopularity(ctx, subject.ID)
+		popularityErr = Guard(func() (err error) {
+			popularity, err = l.Client.ArtistPopularity(ctx, subject.ID)
+			return err
+		})()
 		return nil
 	})
 	group.Go(func() error {
-		similar, similarErr = l.Client.SimilarArtists(ctx, subject.ID)
+		similarErr = Guard(func() (err error) {
+			similar, err = l.Client.SimilarArtists(ctx, subject.ID)
+			return err
+		})()
 		return nil
 	})
 	group.Wait()

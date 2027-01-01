@@ -107,25 +107,25 @@ func (s *Service) Search(ctx context.Context, req *pb.SearchRequest) (*pb.Search
 	var tracks musicbrainz.Page[musicbrainz.Recording]
 	group, groupCtx := errgroup.WithContext(ctx)
 	if wantArtists {
-		group.Go(func() error {
+		group.Go(Guard(func() error {
 			var err error
 			artists, err = s.catalog.SearchArtists(groupCtx, req.GetQuery(), limit, offset)
 			return err
-		})
+		}))
 	}
 	if wantReleases {
-		group.Go(func() error {
+		group.Go(Guard(func() error {
 			var err error
 			releases, err = s.catalog.SearchReleaseGroups(groupCtx, req.GetQuery(), releaseTypes, limit, offset)
 			return err
-		})
+		}))
 	}
 	if wantTracks {
-		group.Go(func() error {
+		group.Go(Guard(func() error {
 			var err error
 			tracks, err = s.catalog.SearchRecordings(groupCtx, req.GetQuery(), limit, offset)
 			return err
-		})
+		}))
 	}
 	if err := group.Wait(); err != nil {
 		return nil, err
@@ -232,18 +232,18 @@ func (s *Service) GetRelease(ctx context.Context, rawID, rawEditionID string) (*
 
 		var edition *musicbrainz.Release
 		group, groupCtx := errgroup.WithContext(ctx)
-		group.Go(func() error {
+		group.Go(Guard(func() error {
 			var err error
 			edition, err = s.edition(groupCtx, source, editionID)
 			return err
-		})
+		}))
 		var unavailable []pb.Source
-		group.Go(func() error {
+		group.Go(Guard(func() error {
 			unavailable = collect(groupCtx, s.extras, release, func(ctx context.Context, e Extra) (*pb.Release, error) {
 				return e.Release(ctx, subject)
 			})
 			return nil
-		})
+		}))
 		if err := group.Wait(); err != nil {
 			return nil, err
 		}
@@ -343,7 +343,10 @@ func collect[T proto.Message](ctx context.Context, extras []Extra, into T, fetch
 	var group errgroup.Group
 	for i, extra := range extras {
 		group.Go(func() error {
-			partials[i], errs[i] = fetch(ctx, extra)
+			errs[i] = Guard(func() (err error) {
+				partials[i], err = fetch(ctx, extra)
+				return err
+			})()
 			return nil
 		})
 	}
