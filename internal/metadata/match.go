@@ -30,6 +30,7 @@ const (
 	extendedNameScore   = 0.85
 	doubtfulMatchScore  = matchThreshold
 	sameArtistThreshold = 0.9
+	unprovenArtistScore = 0.75
 	minExtendedLength   = 3
 	closeDateRange      = 90 * 24 * time.Hour
 	sameReleaseRange    = 14 * 24 * time.Hour
@@ -61,6 +62,10 @@ var (
 	connectors  = map[string]bool{"and": true, "feat": true, "ft": true, "featuring": true, "with": true, "x": true}
 	articles    = map[string]bool{"a": true, "an": true, "the": true}
 	bandArticle = map[string]bool{"the": true}
+	guestNote   = regexp.MustCompile(`(?i)^\s*[(\[]\s*(feat|ft|featuring|with)\b`)
+	joiners     = []string{"", "vs", "y"}
+	strokes     = strings.NewReplacer("ø", "o", "ł", "l", "đ", "d", "ð", "d", "þ", "th", "ı", "i", "æ", "ae", "œ", "oe", "ß", "ss")
+	numberOne   = regexp.MustCompile(`(?i)\bno\.\s*one\b`)
 )
 
 var (
@@ -88,6 +93,7 @@ type candidate struct {
 	extended    bool
 	doubtful    bool
 	ambiguous   bool
+	unproven    bool
 }
 
 type wantedArtist struct {
@@ -135,7 +141,7 @@ func (s *Service) MatchRelease(ctx context.Context, req *pb.MatchReleaseRequest)
 	if err != nil {
 		return nil, err
 	}
-	if !matched(candidates) || candidates[0].doubtful {
+	if (!matched(candidates) || candidates[0].doubtful) && !lacksOnlyProof(candidates) {
 		for i := range candidates {
 			candidates[i].ambiguous = candidates[i].ambiguous || candidates[i].doubtful
 		}
@@ -269,6 +275,11 @@ func matched(candidates []candidate) bool {
 	return !ambiguous
 }
 
+func lacksOnlyProof(candidates []candidate) bool {
+	return len(candidates) > 0 && candidates[0].confidence < matchThreshold &&
+		slices.ContainsFunc(candidates, func(c candidate) bool { return c.unproven })
+}
+
 func (s *Service) resolveArtists(ctx context.Context, wanted wantedRelease) (wantedRelease, error) {
 	resolved := wanted
 	resolved.artists = slices.Clone(wanted.artists)
@@ -322,6 +333,46 @@ func (w wantedRelease) releasedWithin(value string, limit time.Duration) bool {
 	return partialDate(value).GetMonth() != 0 && distance(value, w.reference) <= limit
 }
 
+func (w wantedRelease) provesArtists(credits []musicbrainz.ArtistCredit, released string, near bool) bool {
+	dated := partialDate(released).GetDay() != 0 && w.reference.GetDay() != 0
+	return dated && w.releasedWithin(released, closeDateRange) || w.namesArtists(credits, near)
+}
+
+func (w wantedRelease) namesArtists(credits []musicbrainz.ArtistCredit, near bool) bool {
+	unknownArtist := slices.ContainsFunc(w.artists, func(a wantedArtist) bool {
+		return !slices.ContainsFunc(credits, func(c musicbrainz.ArtistCredit) bool { return a.isNamed(c, near) })
+	})
+	unknownCredit := slices.ContainsFunc(credits, func(c musicbrainz.ArtistCredit) bool {
+		return !slices.ContainsFunc(w.artists, func(a wantedArtist) bool { return a.isNamed(c, near) })
+	})
+	return !unknownArtist || !unknownCredit || w.joinsArtists(credits)
+}
+
+func (w wantedRelease) joinsArtists(credits []musicbrainz.ArtistCredit) bool {
+	wanted := joinedNames(w.artists)
+	if letters(withoutConnectors(wanted)) == letters(withoutConnectors(creditedText(credits))) {
+		return true
+	}
+	plain := func(name string) string { return letters(withoutWords(withoutConnectors(name), bandArticle)) }
+	wanted = plain(wanted)
+	starts := []string{""}
+	for _, c := range credits {
+		var ends []string
+		for _, name := range provenNames(c) {
+			for _, start := range starts {
+				for _, joiner := range joiners {
+					end := start + joiner + plain(name)
+					if (start != "" || joiner == "") && strings.HasPrefix(wanted, end) && !slices.Contains(ends, end) {
+						ends = append(ends, end)
+					}
+				}
+			}
+		}
+		starts = ends
+	}
+	return slices.Contains(starts, wanted)
+}
+
 func (w wantedRelease) searchTitle() string {
 	if w.selfTitle == "" {
 		return withJoinedWords(baseTitle(w.title))
@@ -350,7 +401,7 @@ func (w wantedRelease) isOtherVersion(found string, secondaryTypes []string) boo
 }
 
 func namesMissingVersion(title, other string, otherTypes []string) bool {
-	title = addedTracks.ReplaceAllString(title, "$1")
+	title, other = addedTracks.ReplaceAllString(title, "$1"), addedTracks.ReplaceAllString(other, "$1")
 	var notes []string
 	for _, note := range anyBracket.FindAllString(title, -1) {
 		if !extraTracks.MatchString(note) {
@@ -470,7 +521,11 @@ func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]
 		if rg.PrimaryType == "Single" {
 			confidence *= singleForAlbumScore
 		}
-		out = append(out, candidate{group: rg, confidence: confidence, extended: extended, doubtful: doubtful})
+		unproven := confidence >= matchThreshold && !wanted.provesArtists(rg.ArtistCredit, rg.FirstReleaseDate, near)
+		if unproven {
+			confidence = unprovenArtistScore
+		}
+		out = append(out, candidate{group: rg, confidence: confidence, extended: extended, doubtful: doubtful, unproven: unproven})
 	}
 	slices.SortStableFunc(out, func(a, b candidate) int {
 		return cmp.Or(
@@ -524,8 +579,14 @@ func (s *Service) trackCandidates(ctx context.Context, wanted wantedRelease) ([]
 			}
 			group := release.ReleaseGroup
 			group.FirstReleaseDate = release.Date
-			artist := artistSimilarity(wanted.artists, recording.ArtistCredit, wanted.releasedWithin(release.Date, closeDateRange))
-			all = append(all, candidate{group: group, recordingID: recording.ID, confidence: title * artist})
+			near := wanted.releasedWithin(release.Date, closeDateRange)
+			confidence := title * artistSimilarity(wanted.artists, recording.ArtistCredit, near)
+			unproven := confidence >= matchThreshold &&
+				!wanted.provesArtists(recording.ArtistCredit, cmp.Or(recording.FirstReleaseDate, release.Date), near)
+			if unproven {
+				confidence = unprovenArtistScore
+			}
+			all = append(all, candidate{group: group, recordingID: recording.ID, confidence: confidence, unproven: unproven})
 		}
 	}
 	slices.SortStableFunc(all, func(a, b candidate) int {
@@ -629,6 +690,10 @@ func withJoinedWords(title string) string {
 }
 
 func wordingSimilarity(wanted, found string) float64 {
+	if normalize(wanted) == normalize(found) {
+		return 1
+	}
+	otherVolume := namesMissingVolume(wanted, found) || namesMissingVolume(found, wanted)
 	wantedBase, foundBase := withDigits(baseTitle(wanted)), withDigits(baseTitle(found))
 	wanted, found = withDigits(wanted), withDigits(found)
 	score := max(
@@ -637,14 +702,30 @@ func wordingSimilarity(wanted, found string) float64 {
 		similarity(withoutArticles(wanted), withoutArticles(found))*decoratedTitleScore,
 	)
 	sameWords := withoutArticles(wanted) == withoutArticles(found)
-	if !sameWords && !slices.Equal(numbers(wantedBase), numbers(foundBase)) {
+	if !sameWords && (otherVolume || !slices.Equal(numbers(wantedBase), numbers(foundBase))) {
 		return min(score, differentNumberCap)
 	}
 	return score
 }
 
+func namesMissingVolume(title, other string) bool {
+	present := strings.Fields(withDigits(other))
+	for _, note := range bracketed.FindAllString(title, -1) {
+		if guestNote.MatchString(note) {
+			continue
+		}
+		words := strings.Fields(withDigits(note))
+		for i := 1; i < len(words); i++ {
+			if seriesWords[words[i-1]] && slices.Equal(numbers(words[i]), words[i:i+1]) && !slices.Contains(present, words[i]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func withDigits(title string) string {
-	words := strings.Fields(normalize(title))
+	words := strings.Fields(normalize(numberOne.ReplaceAllString(title, "no 1")))
 	named := false
 	for i, word := range words {
 		if word == "one" && i > 0 && words[i-1] == "no" {
@@ -685,27 +766,34 @@ func plainSoundtrack(title string) string {
 
 func artistSimilarity(wanted []wantedArtist, credits []musicbrainz.ArtistCredit, near bool) float64 {
 	var total float64
-	var credited string
-	for _, c := range credits {
-		credited += c.Name + c.JoinPhrase
-	}
-	var names []string
 	for _, artist := range wanted {
-		names = append(names, artist.name)
 		var best float64
 		for _, c := range credits {
 			best = max(best, artist.similarity(c, near))
 		}
 		total += best
 	}
-	joined := similarity(withoutConnectors(strings.Join(names, " ")), withoutConnectors(credited))
+	joined := similarity(withoutConnectors(joinedNames(wanted)), withoutConnectors(creditedText(credits)))
 	return max(total/float64(len(wanted)), joined)
 }
 
-func (w wantedArtist) similarity(credit musicbrainz.ArtistCredit, near bool) float64 {
-	if slices.Contains(w.ids, credit.Artist.ID) {
-		return 1
+func joinedNames(artists []wantedArtist) string {
+	var names []string
+	for _, a := range artists {
+		names = append(names, a.name)
 	}
+	return strings.Join(names, " ")
+}
+
+func creditedText(credits []musicbrainz.ArtistCredit) string {
+	var text string
+	for _, c := range credits {
+		text += c.Name + c.JoinPhrase
+	}
+	return text
+}
+
+func knownNames(credit musicbrainz.ArtistCredit) []string {
 	names := []string{credit.Name, credit.Artist.Name}
 	for _, alias := range credit.Artist.Aliases {
 		names = append(names, alias.Name)
@@ -713,8 +801,32 @@ func (w wantedArtist) similarity(credit musicbrainz.ArtistCredit, near bool) flo
 	if last, first, ok := strings.Cut(credit.Artist.SortName, ", "); ok {
 		names = append(names, first+" "+last)
 	}
+	return names
+}
+
+func provenNames(credit musicbrainz.ArtistCredit) []string {
+	names := append(knownNames(credit), credit.Artist.SortName)
+	return slices.DeleteFunc(names, func(name string) bool { return strings.TrimSpace(name) == "" })
+}
+
+func (w wantedArtist) isNamed(credit musicbrainz.ArtistCredit, near bool) bool {
+	if slices.Contains(w.exactIDs, credit.Artist.ID) {
+		return true
+	}
+	return slices.ContainsFunc(provenNames(credit), func(name string) bool {
+		return letters(name) == letters(w.name) ||
+			letters(name) == letters(withoutBrackets(w.name)) ||
+			letters(withoutWords(name, bandArticle)) == letters(withoutWords(w.name, bandArticle)) ||
+			near && extends(w.name, name)
+	})
+}
+
+func (w wantedArtist) similarity(credit musicbrainz.ArtistCredit, near bool) float64 {
+	if slices.Contains(w.ids, credit.Artist.ID) {
+		return 1
+	}
 	var best float64
-	for _, name := range names {
+	for _, name := range knownNames(credit) {
 		if name == "" {
 			continue
 		}
@@ -740,7 +852,7 @@ func baseTitle(title string) string {
 
 func normalize(text string) string {
 	var b strings.Builder
-	for _, r := range norm.NFKD.String(strings.ToLower(text)) {
+	for _, r := range norm.NFKD.String(strokes.Replace(strings.ToLower(text))) {
 		switch {
 		case r == '&':
 			b.WriteString(" and ")
@@ -753,6 +865,8 @@ func normalize(text string) string {
 	}
 	return cmp.Or(strings.Join(strings.Fields(norm.NFC.String(b.String())), " "), strings.ToLower(strings.TrimSpace(text)))
 }
+
+func letters(text string) string { return strings.ReplaceAll(normalize(text), " ", "") }
 
 func withoutConnectors(text string) string { return withoutWords(text, connectors) }
 

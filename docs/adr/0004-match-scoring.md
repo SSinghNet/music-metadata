@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted, 2026-12-20.
+Accepted, 2026-12-20. Changed on 2027-01-01: an artist name that is only similar needs proof.
 
 ## Context
 
@@ -11,17 +11,23 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 ## Decision
 
 - Confidence is title similarity times artist similarity, from edit distance on normalized text. A match needs 0.8.
+- An artist name that is only similar needs proof. Without it, a release that would match scores 0.75 and stays a candidate. One of these is enough:
+  - MusicBrainz lists the scraped name as another name of that artist: an alias, the sort name or the credited name.
+  - The release date and `reference_date` are both known to the day and at most 90 days apart. For a track, this is the recording's first release date, where MusicBrainz has one, because a reissue can be recent. If that first date has no day, the date is no proof, even if the release itself is dated to the day.
+- Names are the same, and need no proof, if they differ only in case, accents, punctuation, spaces, "and" or "&", "the", or a bracketed note in the scraped name. "ACDC" is the same as "AC/DC". A longer name accepted by the rule for longer names below needs no other proof.
+- With several artists, each credited artist is compared with each scraped one. Proof is needed if a scraped artist and a credited artist are both left without the same name on the other side. If only one side has an artist left, as with a guest that only MusicBrainz credits, none is needed. Scraped names that are joined in one text, also with "vs." or "y", are the same if they are the credited names in order, each under any of its names. A guest that only one side names does need proof if the scraped names are joined in one text.
 - Titles with different numbers score at most 0.5, so "Vol. 1" does not match "Vol. 2".
 - Numbers in titles are compared by value, however they are written, so the "Two" in "Volume Two" equals the "II" in "Volume II" and the "2" in "Volume 2". Other words, such as "Volume" and "Vol.", are still compared as text. These are read as numbers:
   - Roman numerals of two or more letters, up to 39, anywhere.
-  - A single "i", "v" or "x", or a number word up to twelve, right after a series word such as "volume", "part" or "side", or as the last of several words, also when edition words follow. The "one" in "no one" is not a number.
+  - A single "i", "v" or "x", or a number word up to twelve, right after a series word such as "volume", "part" or "side", or as the last of several words, also when edition words follow. The "one" in "no one" is not a number, but the one in "No. One", with a full stop, is.
   - A letter from a to d right after a series word.
+- Brackets that are ignored for their edition words still count if they number a volume, part or other series. "(Vol. 1 EP)" does not match "(Vol. 2 EP)" or a title without the volume. "(10th Anniversary Edition)" is still ignored, and so are guests, as in "(feat. No I.D.)".
 - If one title names a version (live, remix, demo, acoustic, instrumental, sped up or slowed) in brackets, after a dash or after a colon, and the other does not, the title scores at most 0.5, and the rules below for longer titles, brackets and subtitles do not apply. The rule for doubtful matches still does. It is not another version if:
   - the found release has that secondary type, for albums only, because a remix release can also contain the original track,
   - the other title has the word without brackets, as in "Harbor Live",
-  - the text also has "deluxe", "special", "expanded", "anniversary" or "bonus", as in "Deluxe Edition, Demos and Outtakes". In text such as "Legacy Edition with Live Tracks" or "Remastered + Demos", the added tracks are ignored and the rest is checked.
+  - the text also has "deluxe", "special", "expanded", "anniversary" or "bonus", as in "Deluxe Edition, Demos and Outtakes". In text such as "Legacy Edition with Live Tracks" or "Remastered + Demos", the added tracks are ignored in both titles and the rest is checked.
 - For tracks, the recording's disambiguation counts as part of its title for this rule.
-- Accents are ignored, but Japanese voicing marks and the parts of a Korean syllable are not, because they make another letter.
+- Accents are ignored, and letters such as "ø", "ł" and "æ" are read as "o", "l" and "ae", but Japanese voicing marks and the parts of a Korean syllable are not, because they make another letter.
 - Edition words at the end of a title, "(feat. X)", and the articles "a" and "the" are ignored at a small cost. "The" in an artist name is too. Ignored edition words are reported, as described in ADR 5.
 - "Self-titled" and "s/t" are read as the artist's name.
 - "OST" and "Original Motion Picture Soundtrack" are read as "soundtrack". A score stays different from a soundtrack. If both titles have such wording, only the rest of the titles is compared, at a small cost if the wording differs.
@@ -40,7 +46,7 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 - A doubtful match is accepted only after the search by artist ID has run, and any other match goes before it. It is rejected if either search finds another release that is not a live, remix, DJ-mix or demo release, credits one of the scraped artists or a similar name, and has a similar, longer or shorter title, at any date. A single does not count against the second kind.
 - Bracketed notes in scraped artist names are ignored at a small cost.
 - Spellings such as "V/A" and "Various" are read as "Various Artists".
-- If nothing matches by name, artists are looked up by name, alias and sort name, and the search is repeated with their IDs.
+- If nothing matches by name, artists are looked up by name, alias and sort name, and the search is repeated with their IDs. This is skipped if the best release lacks only proof of its artist.
 - Only the first 5 artists are looked up. If more than 25 IDs are found, only artists with exactly the scraped name, as name, alias or sort name, are kept where there are any, and at most 100 IDs, shared evenly between the artists.
 - Tracks skip live and unofficial releases, then prefer the earliest release, then the one named after the track.
 - Remaining ties go to the lowest ID, because MusicBrainz returns equal results in varying order and has duplicate entries.
@@ -58,4 +64,8 @@ Scraped titles have to be matched to MusicBrainz. Its search score is relative t
 - A track such as "Harbor Live" does not match a recording of that title with the disambiguation "live", because it looks the same as "Live Forever" and a live recording of it.
 - A numeral or version word that only one side has for the same release is a miss. A wrong match is stored without notice, while a miss is retried and then shown to the admin.
 - A doubtful match costs the extra requests of an unmatched release. If MusicBrainz lacks the scraped album but has a live album of that name from the same fortnight, or one by the first artist alone, that one is matched.
+- The rule for similar artist names was decided by the owner on 2027-01-01. In a test, "Home" by The Beaches matched "Home" by The Beatles, because the names are 82% similar. A second check of similarity would have passed them too.
+- MusicBrainz's search answers already contain the aliases and sort names, so the proof costs no extra request.
+- Because the second search is skipped, a release that can only be found through an alias is not found if the first search has a similar artist without proof. It is not among the candidates either.
+- A misspelled artist matches only if the release date is close. Otherwise it is a miss, also if MusicBrainz knows the release date only to the month or year.
 - The other rules came from 870 releases scraped on 2026-12-20. The weights and threshold were chosen by judgement.
