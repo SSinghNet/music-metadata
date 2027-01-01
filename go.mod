@@ -2,6 +2,8 @@ module github.com/SSinghNet/music-metadata
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	github.com/SSinghNet/music-contracts v0.25.0
 	github.com/grpc-ecosystem/grpc-gateway/v2 v2.35.0
