@@ -119,7 +119,8 @@ func TestAPanicFailsOnlyItsOwnCall(t *testing.T) {
 			client, url := start(t, service)
 			_, artistErr := client.GetArtist(t.Context(), &pb.GetArtistRequest{Id: id})
 			_, searchErr := client.Search(t.Context(), &pb.SearchRequest{Query: "x"})
-			for _, err := range []error{artistErr, searchErr} {
+			_, trackErr := client.Search(t.Context(), &pb.SearchRequest{Query: "x", Types: []pb.EntityType{pb.EntityType_ENTITY_TYPE_TRACK}})
+			for _, err := range []error{artistErr, searchErr, trackErr} {
 				if status.Code(err) != codes.Internal || status.Convert(err).Message() != "internal error" {
 					t.Errorf("grpc: %v", err)
 				}

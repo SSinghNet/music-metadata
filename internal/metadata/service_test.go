@@ -225,6 +225,14 @@ func TestPanicWhileChoosingTheEditionFailsTheRelease(t *testing.T) {
 	}
 }
 
+func TestPanicWhileCollectingExtrasFailsTheRelease(t *testing.T) {
+	withoutSource := struct{ Extra }{}
+	_, err := NewService(&fakeCatalog{}, withoutSource).GetRelease(t.Context(), releaseID, "")
+	if status.Code(err) != codes.Internal {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestCatalogFailureFailsTheRequest(t *testing.T) {
 	s := NewService(&fakeCatalog{err: httpx.ErrNotFound})
 	if _, err := s.GetRelease(context.Background(), releaseID, ""); !errors.Is(err, httpx.ErrNotFound) {
