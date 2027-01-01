@@ -57,7 +57,10 @@ func (g *lookups) join(ctx context.Context, key string, fetch func(context.Conte
 	}
 	g.running[key] = l
 	go func() {
-		l.value, l.err = fetch(ctx)
+		l.err = Guard(func() (err error) {
+			l.value, err = fetch(ctx)
+			return err
+		})()
 		g.forget(key, l)
 		close(l.done)
 	}()

@@ -105,6 +105,37 @@ func TestErrorCodes(t *testing.T) {
 	}
 }
 
+type brokenCatalog struct{ metadata.Catalog }
+
+type brokenService struct{ Service }
+
+func TestAPanicFailsOnlyItsOwnCall(t *testing.T) {
+	const id = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
+	for name, service := range map[string]Service{
+		"in the call":             brokenService{},
+		"in the call's goroutine": metadata.NewService(brokenCatalog{}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			client, url := start(t, service)
+			_, artistErr := client.GetArtist(t.Context(), &pb.GetArtistRequest{Id: id})
+			_, searchErr := client.Search(t.Context(), &pb.SearchRequest{Query: "x"})
+			for _, err := range []error{artistErr, searchErr} {
+				if status.Code(err) != codes.Internal || status.Convert(err).Message() != "internal error" {
+					t.Errorf("grpc: %v", err)
+				}
+			}
+			for _, path := range []string{"/v1/artists/" + id, "/v1/search?query=x"} {
+				if code, body := request(t, "GET", url+path, ""); code != 500 || !strings.Contains(body, `"internal error"`) {
+					t.Errorf("http %s: %d %s", path, code, body)
+				}
+			}
+			if code, body := request(t, "GET", url+"/healthz", ""); code != 200 {
+				t.Errorf("healthz: %d %s", code, body)
+			}
+		})
+	}
+}
+
 func TestOnlyTheBackgroundKeyMakesACallBackground(t *testing.T) {
 	service := &fakeService{}
 	client, url := start(t, service)

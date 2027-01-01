@@ -12,6 +12,8 @@ import (
 	pb "github.com/SSinghNet/music-contracts/gen/go/music/metadata/v1"
 
 	"google.golang.org/genproto/googleapis/type/date"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/SSinghNet/music-metadata/internal/httpx"
@@ -165,6 +167,16 @@ func (f fakeExtra) Label(_ context.Context, subject Subject) (*pb.LabelDetails, 
 	return &pb.LabelDetails{Description: &pb.SourcedText{Text: "About " + subject.WikidataID}}, nil
 }
 
+type brokenExtra struct{ Extra }
+
+func (brokenExtra) Source() pb.Source { return pb.Source_SOURCE_WIKIPEDIA }
+
+type brokenEditionCatalog struct{ fakeCatalog }
+
+func (*brokenEditionCatalog) Release(context.Context, string) (musicbrainz.Release, error) {
+	panic("broken")
+}
+
 func TestLabelIsDescribed(t *testing.T) {
 	wikidata := musicbrainz.Relation{Type: "wikidata"}
 	wikidata.URL.Resource = "https://www.wikidata.org/wiki/Q843402"
@@ -192,6 +204,24 @@ func TestFailedExtraIsReportedAndOthersAreKept(t *testing.T) {
 	}
 	if len(artist.UnavailableSources) != 1 || artist.UnavailableSources[0] != pb.Source_SOURCE_WIKIPEDIA {
 		t.Fatalf("unavailable = %v", artist.UnavailableSources)
+	}
+}
+
+func TestPanickingExtrasAreReportedAndTheArtistIsKept(t *testing.T) {
+	artist, err := NewService(&fakeCatalog{}, ListenBrainz{}, brokenExtra{}).GetArtist(t.Context(), artistID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []pb.Source{pb.Source_SOURCE_LISTENBRAINZ, pb.Source_SOURCE_WIKIPEDIA}
+	if artist.GetName() != "Radiohead" || !slices.Equal(artist.GetUnavailableSources(), want) {
+		t.Errorf("artist = %v", artist)
+	}
+}
+
+func TestPanicWhileChoosingTheEditionFailsTheRelease(t *testing.T) {
+	_, err := NewService(&brokenEditionCatalog{}).GetRelease(t.Context(), releaseID, recordingID)
+	if status.Code(err) != codes.Internal {
+		t.Errorf("err = %v", err)
 	}
 }
 
