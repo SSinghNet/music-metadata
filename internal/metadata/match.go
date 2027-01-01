@@ -530,7 +530,7 @@ func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]
 	slices.SortStableFunc(out, func(a, b candidate) int {
 		return cmp.Or(
 			cmp.Compare(b.confidence, a.confidence),
-			falseFirst(a.doubtful, b.doubtful),
+			trueFirst(b.doubtful, a.doubtful),
 			cmp.Compare(len(a.group.SecondaryTypes), len(b.group.SecondaryTypes)),
 			cmp.Compare(distance(a.group.FirstReleaseDate, wanted.reference), distance(b.group.FirstReleaseDate, wanted.reference)),
 			cmp.Compare(a.group.ID, b.group.ID),
@@ -544,16 +544,6 @@ func (s *Service) albumCandidates(ctx context.Context, wanted wantedRelease) ([]
 		out[0].ambiguous = out[0].ambiguous || slices.ContainsFunc(out, castsDoubt) || slices.ContainsFunc(wanted.earlier, castsDoubt)
 	}
 	return out, nil
-}
-
-func falseFirst(a, b bool) int {
-	switch {
-	case a == b:
-		return 0
-	case a:
-		return 1
-	}
-	return -1
 }
 
 func (w wantedRelease) sameTitledVariant(chosen, other musicbrainz.ReleaseGroup) bool {
